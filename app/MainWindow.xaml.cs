@@ -68,6 +68,11 @@ public sealed partial class MainWindow : Window
     private readonly List<LyricRowVisual> _lyricControls = new();
     private int _activeLyricIndex = -1;
 
+    // Single active track-change storyboard + duplicate-play guard
+    private Storyboard? _trackAnimStoryboard;
+    private string? _lastPlayedVideoId;
+    private DateTime _lastPlayedAt = DateTime.MinValue;
+
     private sealed record LyricRowVisual(
         Button Button,
         Border AccentBar,
@@ -386,13 +391,16 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            _trackAnimStoryboard?.Stop();
+            _trackAnimStoryboard = null;
+
             CoverAnimatedHost.Opacity = 0;
-            CoverTransform.ScaleX = 0.93;
-            CoverTransform.ScaleY = 0.93;
-            CoverTransform.TranslateY = 12;
+            CoverTransform.ScaleX = 0.94;
+            CoverTransform.ScaleY = 0.94;
+            CoverTransform.TranslateY = 10;
 
             TrackMetaAnimatedHost.Opacity = 0;
-            TrackMetaTransform.TranslateY = 10;
+            TrackMetaTransform.TranslateY = 8;
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             var sb = new Storyboard();
@@ -412,14 +420,15 @@ public sealed partial class MainWindow : Window
                 sb.Children.Add(anim);
             }
 
-            AddAnim(CoverAnimatedHost, "Opacity", 0, 1, 300);
-            AddAnim(CoverTransform, "ScaleX", 0.93, 1.0, 360);
-            AddAnim(CoverTransform, "ScaleY", 0.93, 1.0, 360);
-            AddAnim(CoverTransform, "TranslateY", 12, 0, 340);
+            AddAnim(CoverAnimatedHost, "Opacity", 0, 1, 280);
+            AddAnim(CoverTransform, "ScaleX", 0.94, 1.0, 340);
+            AddAnim(CoverTransform, "ScaleY", 0.94, 1.0, 340);
+            AddAnim(CoverTransform, "TranslateY", 10, 0, 320);
 
-            AddAnim(TrackMetaAnimatedHost, "Opacity", 0, 1, 280, 60);
-            AddAnim(TrackMetaTransform, "TranslateY", 10, 0, 320, 60);
+            AddAnim(TrackMetaAnimatedHost, "Opacity", 0, 1, 260, 50);
+            AddAnim(TrackMetaTransform, "TranslateY", 8, 0, 300, 50);
 
+            _trackAnimStoryboard = sb;
             sb.Begin();
         }
         catch { }
@@ -790,11 +799,11 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
+        // WinUI 3 fires SuggestionChosen AND THEN QuerySubmitted on click.
+        // Only update the box text here; actual playback triggers once in QuerySubmitted!
         if (args.SelectedItem is TrackDto track)
         {
             sender.Text = track.Title;
-            sender.ItemsSource = null;
-            _ = PlayTrackAsync(track, resetQueue: true);
         }
     }
 
@@ -1771,6 +1780,13 @@ public sealed partial class MainWindow : Window
 
     private async Task PlayTrackAsync(TrackDto track, bool resetQueue)
     {
+        // Guard against rapid duplicate triggers (e.g. double-click or suggestion events)
+        var now = DateTime.UtcNow;
+        if (_lastPlayedVideoId == track.VideoId && (now - _lastPlayedAt).TotalMilliseconds < 450)
+            return;
+        _lastPlayedVideoId = track.VideoId;
+        _lastPlayedAt = now;
+
         _currentTrack = track;
         _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : 1;
         SeekSlider.Maximum = _durationSecs;
