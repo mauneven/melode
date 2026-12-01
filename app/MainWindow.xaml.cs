@@ -63,13 +63,18 @@ public sealed partial class MainWindow : Window
     private long _playGeneration;
     private long _pageNavigationGen;
     private long _toastGen;
+    private long _preloadGeneration;
+    private string? _preloadedVideoId;
+    private LyricsPayloadDto? _preloadedLyrics;
+    private BitmapImage? _preloadedCover;
+    private string? _preloadedCoverUrl;
     private bool _dialogOpen;
 
     // Instant live search debounce
     private CancellationTokenSource? _suggestCts;
 
     // Cached feeds & settings
-    private AppSettingsDto _settings = new("es", "max", 392.0);
+    private AppSettingsDto _settings = new("es", "max", 392.0, true);
     private List<ShelfDto>? _homeCache;
     private ExploreDataDto? _exploreCache;
     private LibraryDataDto? _libraryCache;
@@ -80,9 +85,39 @@ public sealed partial class MainWindow : Window
     private readonly List<LyricRowVisual> _lyricControls = new();
     private int _activeLyricIndex = -1;
 
-    // Single active track-change storyboards + duplicate-play guard + in-place queue drag state
+    // Single active track-change & navigation storyboards + duplicate-play guard + in-place queue drag state
     private Storyboard? _trackMetaStoryboard;
     private Storyboard? _coverRevealStoryboard;
+    private Storyboard? _pageContentStoryboard;
+    private Storyboard? _pageTitleStoryboard;
+    private Storyboard? _sidebarStageStoryboard;
+    private Storyboard? _subBarStoryboard;
+    private PageTransitionKind? _overrideNextNavTransition;
+
+    private enum PageTransitionKind
+    {
+        None,
+        SlideFromRight,
+        SlideFromLeft,
+        DrillIn
+    }
+
+    private readonly FluentTabItem ModeCoverItem;
+    private readonly FluentTabItem ModeLyricsItem;
+    private readonly FluentTabItem ModeQueueItem;
+
+    private readonly FluentTabItem NavHomeItem;
+    private readonly FluentTabItem NavExploreItem;
+    private readonly FluentTabItem NavLibraryItem;
+
+    private readonly FluentTabItem FilterSongs;
+    private readonly FluentTabItem FilterAll;
+    private readonly FluentTabItem FilterAlbums;
+    private readonly FluentTabItem FilterPlaylists;
+
+    private readonly FluentTabItem LibPlaylistsItem;
+    private readonly FluentTabItem LibAlbumsItem;
+    private readonly FluentTabItem LibLikedItem;
     private string? _lastPlayedVideoId;
     private DateTime _lastPlayedAt = DateTime.MinValue;
     private string? _activeCollectionBrowseId;
@@ -113,12 +148,29 @@ public sealed partial class MainWindow : Window
         public Storyboard? ActiveStoryboard { get; set; }
     }
 
-    // Native Windows 11 SMTC + Deterministic Win32 Mouse-Wheel Router
+    // Native Windows 11 SMTC + Deterministic Win32 Mouse-Wheel Router + System Tray Icon
     private SystemMediaTransportControls? _smtc;
     private WheelScrollRouter? _wheelRouter;
+    private SystemTrayIcon? _trayIcon;
+    private IntPtr _mainHwnd;
+    private bool _isExplicitExit;
+    private bool _shuttingDown;
+
+    private const int SW_HIDE = 0;
+    private const int SW_SHOW = 5;
+    private const int SW_RESTORE = 9;
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
@@ -145,12 +197,35 @@ public sealed partial class MainWindow : Window
     {
         this.InitializeComponent();
 
+        // 0. Build native full-width sliding FluentTabBars
+        ModeCoverItem = PlayerModeBar.AddTab("Reproductor", "\uE93C", isSelected: true);
+        ModeLyricsItem = PlayerModeBar.AddTab("Letras", "\uE8D2");
+        ModeQueueItem = PlayerModeBar.AddTab("Cola", "\uE90B");
+        PlayerModeBar.SelectionChanged += PlayerModeBar_SelectionChanged;
+
+        NavHomeItem = MainNavBar.AddTab("Inicio", "\uE80F", isSelected: true);
+        NavExploreItem = MainNavBar.AddTab("Explorar", "\uE774");
+        NavLibraryItem = MainNavBar.AddTab("Biblioteca", "\uE8F1");
+        MainNavBar.SelectionChanged += MainNavBar_SelectionChanged;
+
+        FilterSongs = SearchFilterBar.AddTab("Canciones", tag: "songs", isSelected: true);
+        FilterAll = SearchFilterBar.AddTab("Todo", tag: "all");
+        FilterAlbums = SearchFilterBar.AddTab("Álbumes", tag: "albums");
+        FilterPlaylists = SearchFilterBar.AddTab("Playlists", tag: "playlists");
+        SearchFilterBar.SelectionChanged += SearchFilterBar_SelectionChanged;
+
+        LibPlaylistsItem = LibrarySubBar.AddTab("Playlists", isSelected: true);
+        LibAlbumsItem = LibrarySubBar.AddTab("Álbumes");
+        LibLikedItem = LibrarySubBar.AddTab("Me gusta");
+        LibrarySubBar.SelectionChanged += LibrarySubBar_SelectionChanged;
+
         // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar + DPI-Aware Window Size + App Icon
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         var mainHwnd = WindowNative.GetWindowHandle(this);
+        _mainHwnd = mainHwnd;
         uint winDpi = GetDpiForWindow(mainHwnd);
         double dpiScale = winDpi > 0 ? winDpi / 96.0 : 1.0;
         var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
@@ -211,20 +286,112 @@ public sealed partial class MainWindow : Window
         UpdateAccountUi();
         _ = LoadHomeAsync();
 
+        // Native Windows 11 system tray icon (stays in notification area & supports close-to-tray)
+        _trayIcon = new SystemTrayIcon(
+            mainHwnd,
+            iconPath,
+            getMenuState: () => new TrayMenuState(_currentTrack is not null, _playbackStatus == "playing"),
+            onOpen: () => DispatcherQueue.TryEnqueue(RestoreFromTray),
+            onPlayPause: () => DispatcherQueue.TryEnqueue(TogglePlayPauseFromTray),
+            onPrev: () => DispatcherQueue.TryEnqueue(PlayPrevTrack),
+            onNext: () => DispatcherQueue.TryEnqueue(PlayNextTrack),
+            onExit: () => DispatcherQueue.TryEnqueue(ExitApplication));
+
         // Lightweight 10 Hz timer (local Stopwatch interpolation for Premium push audio; Rust poll only when active)
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
 
-        Closed += (_, _) =>
+        AppWindow.Closing += MainWindow_Closing;
+        Closed += (_, _) => ShutdownApplication();
+    }
+
+    // ==================== WINDOWS 11 SYSTEM TRAY & CLOSE LIFECYCLE ====================
+    private void MainWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        // Always cancel WinUI's default close first so WinUI NEVER tears down the XAML
+        // visual tree while the Win32 HWND is still visible (prevents the white-screen flash!).
+        args.Cancel = true;
+
+        if (TrayHelper.ShouldHideToTray(_settings.CloseToTray, _isExplicitExit))
         {
-            _pollTimer.Stop();
-            _wheelRouter?.Dispose();
-            CoreBridge.Stop();
-            try { _premiumWindow?.Close(); } catch { }
-            try { Application.Current.Exit(); } catch { }
-            Environment.Exit(0);
-        };
+            HideToTray();
+            return;
+        }
+
+        ShutdownApplication();
+    }
+
+    private void HideToTray()
+    {
+        try
+        {
+            if (_mainHwnd != IntPtr.Zero)
+                ShowWindow(_mainHwnd, SW_HIDE);
+            AppWindow.Hide();
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"HideToTray error: {ex.Message}");
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        try
+        {
+            AppWindow.Show();
+            if (_mainHwnd != IntPtr.Zero)
+            {
+                ShowWindow(_mainHwnd, IsIconic(_mainHwnd) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(_mainHwnd);
+            }
+            Activate();
+            _wheelRouter?.AttachToWindowTree();
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"RestoreFromTray error: {ex.Message}");
+        }
+    }
+
+    private void TogglePlayPauseFromTray()
+    {
+        if (_playbackStatus == "playing") PauseCurrent();
+        else if (_playbackStatus == "paused") ResumeCurrent();
+        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false);
+    }
+
+    private void ExitApplication()
+    {
+        _isExplicitExit = true;
+        ShutdownApplication();
+    }
+
+    private void ShutdownApplication()
+    {
+        if (_shuttingDown) return;
+        _shuttingDown = true;
+        _isExplicitExit = true;
+
+        // Hide the native HWND immediately BEFORE tearing down XAML/Mica or stopping audio
+        // so the window vanishes cleanly in a single frame with ZERO white flash.
+        try
+        {
+            if (_mainHwnd != IntPtr.Zero)
+                ShowWindow(_mainHwnd, SW_HIDE);
+            AppWindow.Hide();
+        }
+        catch { }
+
+        _pollTimer.Stop();
+        try { _trayIcon?.Dispose(); } catch { }
+        _trayIcon = null;
+        try { _wheelRouter?.Dispose(); } catch { }
+        try { CoreBridge.Stop(); } catch { }
+        try { _signInWindow?.Close(); } catch { }
+        try { _premiumWindow?.Close(); } catch { }
+        Environment.Exit(0);
     }
 
     // ==================== RESPONSIVE BREAKPOINTS (WIDE / MEDIUM / COMPACT) & SPLITTER ====================
@@ -360,7 +527,7 @@ public sealed partial class MainWindow : Window
         // Re-layout Settings cards cleanly when crossing Compact <-> Medium/Wide breakpoint
         if (wasCompact != _isCompactMode && _activePage == "settings")
         {
-            OpenSettingsPage();
+            OpenSettingsPage(PageTransitionKind.None);
         }
     }
 
@@ -369,6 +536,7 @@ public sealed partial class MainWindow : Window
         if (!_isCompactMode) return;
         _compactShowPlayer = true;
         ApplyResponsiveLayout(_windowWidth);
+        PlaySidebarStageTransition(GetActiveSidebarStage(), GetActiveSidebarStageTransform(), 0);
     }
 
     private void CompactExpandButton_Click(object sender, RoutedEventArgs e)
@@ -376,12 +544,14 @@ public sealed partial class MainWindow : Window
         if (!_isCompactMode) return;
         _compactShowPlayer = true;
         ApplyResponsiveLayout(_windowWidth);
+        PlaySidebarStageTransition(GetActiveSidebarStage(), GetActiveSidebarStageTransform(), 0);
     }
 
     private void CompactClosePlayerButton_Click(object sender, RoutedEventArgs e)
     {
         _compactShowPlayer = false;
         ApplyResponsiveLayout(_windowWidth);
+        PlayPageContentEntrance(PageTransitionKind.SlideFromLeft);
     }
 
     private void UpdateResponsiveCoverSize(double sidebarWidth)
@@ -655,6 +825,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateSmtcMetadata(TrackDto track)
     {
+        _trayIcon?.UpdateTooltip(track.Title, track.Artist);
         if (_smtc is null) return;
         try
         {
@@ -904,6 +1075,7 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     await StopPremiumWebAudioAsync();
+                    ClearVolatilePreload();
                     CoreBridge.SignOut();
                     _account = new AccountInfoDto(false, "", "", null, false);
                     _homeCache = null;
@@ -1056,16 +1228,322 @@ public sealed partial class MainWindow : Window
         MainContentScroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
     }
 
-    private void MainNavBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    // ==================== NATIVE FLUENT NAVIGATION TRANSITIONS ====================
+    private static PageTransitionKind ResolveTabTransition(int oldIndex, int newIndex)
     {
-        if (!_initialized || sender.SelectedItem is null) return;
+        if (oldIndex < 0 || newIndex < 0 || oldIndex == newIndex)
+            return PageTransitionKind.DrillIn;
+        return newIndex > oldIndex ? PageTransitionKind.SlideFromRight : PageTransitionKind.SlideFromLeft;
+    }
+
+    private void SetPageHeaderTitle(string title, PageTransitionKind transition)
+    {
+        bool changed = !string.Equals(PageHeaderTitle.Text, title, StringComparison.Ordinal);
+        PageHeaderTitle.Text = title;
+        if (!changed || transition == PageTransitionKind.None) return;
+
+        try
+        {
+            _pageTitleStoryboard?.Stop();
+            _pageTitleStoryboard = null;
+
+            double startX = transition switch
+            {
+                PageTransitionKind.SlideFromRight => 16.0,
+                PageTransitionKind.SlideFromLeft => -16.0,
+                _ => 0.0
+            };
+            double startY = transition == PageTransitionKind.DrillIn ? 10.0 : 0.0;
+
+            PageHeaderTitle.Opacity = 0;
+            PageTitleTransform.TranslateX = startX;
+            PageTitleTransform.TranslateY = startY;
+
+            var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation
+            {
+                From = 0,
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(op, PageHeaderTitle);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            if (Math.Abs(startX) > 0.1)
+            {
+                var tx = new DoubleAnimation
+                {
+                    From = startX,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(240)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(tx, PageTitleTransform);
+                Storyboard.SetTargetProperty(tx, "TranslateX");
+                sb.Children.Add(tx);
+            }
+
+            if (Math.Abs(startY) > 0.1)
+            {
+                var ty = new DoubleAnimation
+                {
+                    From = startY,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(240)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(ty, PageTitleTransform);
+                Storyboard.SetTargetProperty(ty, "TranslateY");
+                sb.Children.Add(ty);
+            }
+
+            _pageTitleStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private void PlayPageContentEntrance(PageTransitionKind transition)
+    {
+        if (transition == PageTransitionKind.None)
+        {
+            _pageContentStoryboard?.Stop();
+            _pageContentStoryboard = null;
+            MainContentAnimatedHost.Opacity = 1;
+            MainContentTransform.TranslateX = 0;
+            MainContentTransform.TranslateY = 0;
+            MainContentTransform.ScaleX = 1;
+            MainContentTransform.ScaleY = 1;
+            return;
+        }
+
+        try
+        {
+            _pageContentStoryboard?.Stop();
+            _pageContentStoryboard = null;
+
+            double startX = transition switch
+            {
+                PageTransitionKind.SlideFromRight => 34.0,
+                PageTransitionKind.SlideFromLeft => -34.0,
+                _ => 0.0
+            };
+            double startY = transition == PageTransitionKind.DrillIn ? 18.0 : 0.0;
+            double startScale = transition == PageTransitionKind.DrillIn ? 0.985 : 1.0;
+
+            MainContentAnimatedHost.Opacity = 0;
+            MainContentTransform.TranslateX = startX;
+            MainContentTransform.TranslateY = startY;
+            MainContentTransform.ScaleX = startScale;
+            MainContentTransform.ScaleY = startScale;
+
+            var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation
+            {
+                From = 0,
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(200)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(op, MainContentAnimatedHost);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            if (Math.Abs(startX) > 0.1)
+            {
+                var tx = new DoubleAnimation
+                {
+                    From = startX,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(270)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(tx, MainContentTransform);
+                Storyboard.SetTargetProperty(tx, "TranslateX");
+                sb.Children.Add(tx);
+            }
+
+            if (Math.Abs(startY) > 0.1)
+            {
+                var ty = new DoubleAnimation
+                {
+                    From = startY,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(270)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(ty, MainContentTransform);
+                Storyboard.SetTargetProperty(ty, "TranslateY");
+                sb.Children.Add(ty);
+            }
+
+            if (startScale < 0.999)
+            {
+                var sx = new DoubleAnimation
+                {
+                    From = startScale,
+                    To = 1.0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(270)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(sx, MainContentTransform);
+                Storyboard.SetTargetProperty(sx, "ScaleX");
+                sb.Children.Add(sx);
+
+                var sy = new DoubleAnimation
+                {
+                    From = startScale,
+                    To = 1.0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(270)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(sy, MainContentTransform);
+                Storyboard.SetTargetProperty(sy, "ScaleY");
+                sb.Children.Add(sy);
+            }
+
+            _pageContentStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private void ShowSubBarAnimated(FluentTabBar bar, CompositeTransform transform)
+    {
+        bool wasCollapsed = bar.Visibility != Visibility.Visible;
+        bar.Visibility = Visibility.Visible;
+        bar.RequestIndicatorSnap();
+        if (!wasCollapsed) return;
+
+        try
+        {
+            _subBarStoryboard?.Stop();
+            _subBarStoryboard = null;
+
+            bar.Opacity = 0;
+            transform.TranslateY = -6;
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation
+            {
+                From = 0,
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(op, bar);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            var ty = new DoubleAnimation
+            {
+                From = -6,
+                To = 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(200)),
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(ty, transform);
+            Storyboard.SetTargetProperty(ty, "TranslateY");
+            sb.Children.Add(ty);
+
+            _subBarStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private FrameworkElement GetActiveSidebarStage() =>
+        PlayerModeBar.SelectedItem == ModeLyricsItem ? LyricsStage
+        : PlayerModeBar.SelectedItem == ModeQueueItem ? QueueStage
+        : CoverStage;
+
+    private CompositeTransform GetActiveSidebarStageTransform() =>
+        PlayerModeBar.SelectedItem == ModeLyricsItem ? LyricsStageTransform
+        : PlayerModeBar.SelectedItem == ModeQueueItem ? QueueStageTransform
+        : CoverStageTransform;
+
+    private void PlaySidebarStageTransition(FrameworkElement stage, CompositeTransform transform, int direction)
+    {
+        try
+        {
+            _sidebarStageStoryboard?.Stop();
+            _sidebarStageStoryboard = null;
+
+            double startX = direction == 0 ? 0.0 : (direction > 0 ? 26.0 : -26.0);
+            double startY = direction == 0 ? 18.0 : 0.0;
+
+            stage.Opacity = 0;
+            transform.TranslateX = startX;
+            transform.TranslateY = startY;
+
+            var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation
+            {
+                From = 0,
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(op, stage);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            if (Math.Abs(startX) > 0.1)
+            {
+                var tx = new DoubleAnimation
+                {
+                    From = startX,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(250)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(tx, transform);
+                Storyboard.SetTargetProperty(tx, "TranslateX");
+                sb.Children.Add(tx);
+            }
+
+            if (Math.Abs(startY) > 0.1)
+            {
+                var ty = new DoubleAnimation
+                {
+                    From = startY,
+                    To = 0,
+                    Duration = new Duration(TimeSpan.FromMilliseconds(250)),
+                    EasingFunction = ease
+                };
+                Storyboard.SetTarget(ty, transform);
+                Storyboard.SetTargetProperty(ty, "TranslateY");
+                sb.Children.Add(ty);
+            }
+
+            _sidebarStageStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private void MainNavBar_SelectionChanged(FluentTabBar sender, FluentTabSelectionChangedEventArgs args)
+    {
+        if (!_initialized || args.SelectedItem is null) return;
+        var transition = _overrideNextNavTransition ?? ResolveTabTransition(args.OldIndex, args.NewIndex);
+        _overrideNextNavTransition = null;
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
 
-        if (sender.SelectedItem == NavHomeItem) _ = LoadHomeAsync();
-        else if (sender.SelectedItem == NavExploreItem) _ = LoadExploreAsync();
-        else if (sender.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync();
+        if (args.SelectedItem == NavHomeItem) _ = LoadHomeAsync(transition);
+        else if (args.SelectedItem == NavExploreItem) _ = LoadExploreAsync(transition);
+        else if (args.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync(transition);
     }
 
     private void SettingsNavButton_Click(object sender, RoutedEventArgs e)
@@ -1075,7 +1553,7 @@ public sealed partial class MainWindow : Window
             _compactShowPlayer = false;
             ApplyResponsiveLayout(_windowWidth);
         }
-        OpenSettingsPage();
+        OpenSettingsPage(PageTransitionKind.DrillIn);
     }
 
     private void BackButton_Click(object sender, RoutedEventArgs e)
@@ -1084,50 +1562,50 @@ public sealed partial class MainWindow : Window
         switch (_previousPage)
         {
             case "explore":
-                if (MainNavBar.SelectedItem == NavExploreItem) _ = LoadExploreAsync();
-                else MainNavBar.SelectedItem = NavExploreItem;
+                if (MainNavBar.SelectedItem == NavExploreItem) _ = LoadExploreAsync(PageTransitionKind.SlideFromLeft);
+                else { _overrideNextNavTransition = PageTransitionKind.SlideFromLeft; MainNavBar.SelectItem(NavExploreItem, animate: true); }
                 break;
             case "library":
-                if (MainNavBar.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync();
-                else MainNavBar.SelectedItem = NavLibraryItem;
+                if (MainNavBar.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync(PageTransitionKind.SlideFromLeft);
+                else { _overrideNextNavTransition = PageTransitionKind.SlideFromLeft; MainNavBar.SelectItem(NavLibraryItem, animate: true); }
                 break;
             case "search" when !string.IsNullOrWhiteSpace(_currentSearchQuery):
                 _previousPage = "home";
-                _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter);
+                _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter, PageTransitionKind.SlideFromLeft);
                 break;
             default:
-                if (MainNavBar.SelectedItem == NavHomeItem) _ = LoadHomeAsync();
-                else MainNavBar.SelectedItem = NavHomeItem;
+                if (MainNavBar.SelectedItem == NavHomeItem) _ = LoadHomeAsync(PageTransitionKind.SlideFromLeft);
+                else { _overrideNextNavTransition = PageTransitionKind.SlideFromLeft; MainNavBar.SelectItem(NavHomeItem, animate: true); }
                 break;
         }
     }
 
-    private void SearchFilterBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void SearchFilterBar_SelectionChanged(FluentTabBar sender, FluentTabSelectionChangedEventArgs args)
     {
         if (!_initialized) return;
-        if (sender.SelectedItem is SelectorBarItem item && item.Tag is string tag)
+        if (args.SelectedItem?.Tag is string tag)
         {
             _currentSearchFilter = tag;
             if (_activePage == "search" && !string.IsNullOrWhiteSpace(_currentSearchQuery))
-                _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter);
+                _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter, ResolveTabTransition(args.OldIndex, args.NewIndex));
         }
     }
 
-    private void LibrarySubBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void LibrarySubBar_SelectionChanged(FluentTabBar sender, FluentTabSelectionChangedEventArgs args)
     {
         if (!_initialized || _activePage != "library" || _libraryCache is null) return;
-        RenderLibraryTab(_libraryCache);
+        RenderLibraryTab(_libraryCache, ResolveTabTransition(args.OldIndex, args.NewIndex));
     }
 
     private void ReloadActivePage()
     {
         switch (_activePage)
         {
-            case "explore": _ = LoadExploreAsync(); break;
-            case "library": _ = LoadLibraryAsync(); break;
-            case "search": _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter); break;
-            case "settings": OpenSettingsPage(); break;
-            default: _ = LoadHomeAsync(); break;
+            case "explore": _ = LoadExploreAsync(PageTransitionKind.DrillIn); break;
+            case "library": _ = LoadLibraryAsync(PageTransitionKind.DrillIn); break;
+            case "search": _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter, PageTransitionKind.DrillIn); break;
+            case "settings": OpenSettingsPage(PageTransitionKind.None); break;
+            default: _ = LoadHomeAsync(PageTransitionKind.DrillIn); break;
         }
     }
 
@@ -1148,11 +1626,11 @@ public sealed partial class MainWindow : Window
     }
 
     // ==================== PAGES ====================
-    private async Task LoadHomeAsync()
+    private async Task LoadHomeAsync(PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         long navGen = ++_pageNavigationGen;
         _activePage = "home";
-        PageHeaderTitle.Text = L10n.Get("home");
+        SetPageHeaderTitle(L10n.Get("home"), transition);
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
@@ -1163,6 +1641,7 @@ public sealed partial class MainWindow : Window
         {
             SetLoadingState(false);
             RenderShelves(_homeCache);
+            PlayPageContentEntrance(transition);
             return;
         }
 
@@ -1172,14 +1651,18 @@ public sealed partial class MainWindow : Window
         if (navGen != _pageNavigationGen) return;
 
         SetLoadingState(false, err);
-        if (shelves is not null) RenderShelves(shelves);
+        if (shelves is not null)
+        {
+            RenderShelves(shelves);
+            PlayPageContentEntrance(transition);
+        }
     }
 
-    private async Task LoadExploreAsync()
+    private async Task LoadExploreAsync(PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         long navGen = ++_pageNavigationGen;
         _activePage = "explore";
-        PageHeaderTitle.Text = L10n.Get("explore");
+        SetPageHeaderTitle(L10n.Get("explore"), transition);
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
@@ -1190,6 +1673,7 @@ public sealed partial class MainWindow : Window
         {
             SetLoadingState(false);
             RenderExplore(_exploreCache);
+            PlayPageContentEntrance(transition);
             return;
         }
 
@@ -1199,14 +1683,18 @@ public sealed partial class MainWindow : Window
         if (navGen != _pageNavigationGen) return;
 
         SetLoadingState(false, err);
-        if (data is not null) RenderExplore(data);
+        if (data is not null)
+        {
+            RenderExplore(data);
+            PlayPageContentEntrance(transition);
+        }
     }
 
-    private async Task LoadLibraryAsync()
+    private async Task LoadLibraryAsync(PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         long navGen = ++_pageNavigationGen;
         _activePage = "library";
-        PageHeaderTitle.Text = L10n.Get("library");
+        SetPageHeaderTitle(L10n.Get("library"), transition);
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         MainContentStack.Children.Clear();
@@ -1249,15 +1737,16 @@ public sealed partial class MainWindow : Window
 
             if (_recentTracks.Count > 0)
                 RenderTrackListSection(L10n.Get("recent_session"), _recentTracks);
+            PlayPageContentEntrance(transition);
             return;
         }
 
-        LibrarySubBar.Visibility = Visibility.Visible;
+        ShowSubBarAnimated(LibrarySubBar, LibrarySubBarTransform);
 
         if (_libraryCache is not null)
         {
             SetLoadingState(false);
-            RenderLibraryTab(_libraryCache);
+            RenderLibraryTab(_libraryCache, transition);
             return;
         }
 
@@ -1267,10 +1756,10 @@ public sealed partial class MainWindow : Window
         if (navGen != _pageNavigationGen) return;
 
         SetLoadingState(false, err);
-        if (lib is not null) RenderLibraryTab(lib);
+        if (lib is not null) RenderLibraryTab(lib, transition);
     }
 
-    private void RenderLibraryTab(LibraryDataDto lib)
+    private void RenderLibraryTab(LibraryDataDto lib, PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         MainContentStack.Children.Clear();
         ResetMainScroll();
@@ -1280,10 +1769,12 @@ public sealed partial class MainWindow : Window
             if (lib.LikedTracks.Count == 0)
             {
                 RenderEmptyMessage(L10n.Get("library_empty"));
+                PlayPageContentEntrance(transition);
                 return;
             }
             MainContentStack.Children.Add(BuildPlayShuffleToolbar(lib.LikedTracks));
             RenderTrackListSection(null, lib.LikedTracks, queueContext: lib.LikedTracks);
+            PlayPageContentEntrance(transition);
             return;
         }
 
@@ -1314,6 +1805,7 @@ public sealed partial class MainWindow : Window
         if (items.Count == 0)
         {
             RenderEmptyMessage(L10n.Get("library_empty"));
+            PlayPageContentEntrance(transition);
             return;
         }
 
@@ -1332,6 +1824,7 @@ public sealed partial class MainWindow : Window
             }
         };
         MainContentStack.Children.Add(repeater);
+        PlayPageContentEntrance(transition);
     }
 
     private async Task OpenCollectionAsync(string browseId, string fallbackTitle)
@@ -1347,7 +1840,7 @@ public sealed partial class MainWindow : Window
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
-        PageHeaderTitle.Text = fallbackTitle;
+        SetPageHeaderTitle(fallbackTitle, PageTransitionKind.DrillIn);
         MainContentStack.Children.Clear();
         ResetMainScroll();
 
@@ -1450,6 +1943,8 @@ public sealed partial class MainWindow : Window
             RenderTrackListSection(null, detail.Tracks, queueContext: detail.Tracks, editablePlaylistId: detail.IsEditable ? detail.PlaylistId : null);
         else
             RenderEmptyMessage(L10n.Get("library_empty"));
+
+        PlayPageContentEntrance(PageTransitionKind.DrillIn);
     }
 
     private StackPanel BuildPlayShuffleToolbar(List<TrackDto> tracks, bool compact = false)
@@ -1503,7 +1998,7 @@ public sealed partial class MainWindow : Window
         return bar;
     }
 
-    private async Task ExecuteSearchAsync(string query, string filter)
+    private async Task ExecuteSearchAsync(string query, string filter, PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         long navGen = ++_pageNavigationGen;
         if (_activePage is "home" or "explore" or "library")
@@ -1513,8 +2008,8 @@ public sealed partial class MainWindow : Window
         MainNavBar.SelectedItem = null;
         LibrarySubBar.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
-        SearchFilterBar.Visibility = Visibility.Visible;
-        PageHeaderTitle.Text = $"{L10n.Get("results_for")} \"{query}\"";
+        ShowSubBarAnimated(SearchFilterBar, SearchFilterTransform);
+        SetPageHeaderTitle($"{L10n.Get("results_for")} \"{query}\"", transition);
         MainContentStack.Children.Clear();
         ResetMainScroll();
 
@@ -1527,6 +2022,7 @@ public sealed partial class MainWindow : Window
         {
             if (tracks.Count == 0) RenderEmptyMessage(L10n.Get("no_results"));
             else RenderTrackListSection(null, tracks);
+            PlayPageContentEntrance(transition);
         }
     }
 
@@ -1539,7 +2035,7 @@ public sealed partial class MainWindow : Window
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
-        PageHeaderTitle.Text = mood.Title;
+        SetPageHeaderTitle(mood.Title, PageTransitionKind.DrillIn);
         MainContentStack.Children.Clear();
         ResetMainScroll();
 
@@ -1553,6 +2049,7 @@ public sealed partial class MainWindow : Window
         {
             SetLoadingState(false);
             RenderShelves(shelves);
+            PlayPageContentEntrance(PageTransitionKind.DrillIn);
             return;
         }
 
@@ -1560,11 +2057,14 @@ public sealed partial class MainWindow : Window
         if (navGen != _pageNavigationGen) return;
         SetLoadingState(false, searchErr ?? err);
         if (tracks is not null)
+        {
             RenderTrackListSection(mood.Title, tracks);
+            PlayPageContentEntrance(PageTransitionKind.DrillIn);
+        }
     }
 
     // ==================== NATIVE WINDOWS 11 SETTINGS PAGE ====================
-    private void OpenSettingsPage()
+    private void OpenSettingsPage(PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         _pageNavigationGen++;
         if (_activePage is "home" or "explore" or "library")
@@ -1575,7 +2075,7 @@ public sealed partial class MainWindow : Window
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
-        PageHeaderTitle.Text = L10n.Get("settings");
+        SetPageHeaderTitle(L10n.Get("settings"), transition);
         MainContentStack.Children.Clear();
         SetLoadingState(false);
         ResetMainScroll();
@@ -1604,7 +2104,7 @@ public sealed partial class MainWindow : Window
                 _exploreCache = null;
                 _libraryCache = null;
                 ApplyLocalization();
-                DispatcherQueue.TryEnqueue(OpenSettingsPage);
+                DispatcherQueue.TryEnqueue(() => OpenSettingsPage(PageTransitionKind.None));
             }
         };
         MainContentStack.Children.Add(BuildSettingsCard(
@@ -1647,7 +2147,30 @@ public sealed partial class MainWindow : Window
             qualityCombo,
             compactSettings));
 
-        // 3. Account Card
+        // 3. Close to Windows System Tray Card
+        var trayToggle = new ToggleSwitch
+        {
+            IsOn = _settings.CloseToTray,
+            OnContent = L10n.Get("toggle_on"),
+            OffContent = L10n.Get("toggle_off"),
+            MinWidth = 0,
+            HorizontalAlignment = compactSettings ? HorizontalAlignment.Left : HorizontalAlignment.Right
+        };
+        trayToggle.Toggled += (_, _) =>
+        {
+            if (trayToggle.IsOn != _settings.CloseToTray)
+            {
+                _settings = CoreBridge.SaveSettings(_settings with { CloseToTray = trayToggle.IsOn });
+            }
+        };
+        MainContentStack.Children.Add(BuildSettingsCard(
+            "\uE91C",
+            L10n.Get("settings_close_to_tray"),
+            L10n.Get("settings_close_to_tray_desc"),
+            trayToggle,
+            compactSettings));
+
+        // 4. Account Card
         FrameworkElement accountControl;
         string accountDesc;
         if (_account.SignedIn)
@@ -1661,12 +2184,13 @@ public sealed partial class MainWindow : Window
                 try
                 {
                     await StopPremiumWebAudioAsync();
+                    ClearVolatilePreload();
                     CoreBridge.SignOut();
                     _account = new AccountInfoDto(false, "", "", null, false);
                     _homeCache = null;
                     _libraryCache = null;
                     UpdateAccountUi();
-                    OpenSettingsPage();
+                    OpenSettingsPage(PageTransitionKind.None);
                 }
                 catch (Exception ex)
                 {
@@ -1692,6 +2216,8 @@ public sealed partial class MainWindow : Window
             accountDesc,
             accountControl,
             compactSettings));
+
+        PlayPageContentEntrance(transition);
     }
 
     private Border BuildSettingsCard(string glyph, string title, string description, FrameworkElement control, bool stacked = false)
@@ -2359,6 +2885,8 @@ public sealed partial class MainWindow : Window
         {
             _queueRenderPending = false;
             RenderQueuePanel();
+            if (_currentTrack is not null)
+                ScheduleNextTrackPreload(delayMs: 1200);
         });
     }
 
@@ -2939,10 +3467,35 @@ public sealed partial class MainWindow : Window
         // Animate text immediately and smoothly reveal album cover AFTER pixels decode (zero harsh pop!)
         PlayMetaTransitionAnimation();
 
+        // Instant RAM preload hit for high-res album cover (0 ms decode pop!)
         var coverUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
             ? track.HighResThumbnailUrl
             : track.ThumbnailUrl;
-        if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
+        BitmapImage? preloadedBmp = (_preloadedVideoId == track.VideoId && _preloadedCoverUrl == coverUrl)
+            ? _preloadedCover
+            : null;
+        LyricsPayloadDto? preloadedLyrics = (_preloadedVideoId == track.VideoId)
+            ? _preloadedLyrics
+            : null;
+        if (_preloadedVideoId == track.VideoId)
+        {
+            _preloadedVideoId = null;
+            _preloadedCover = null;
+            _preloadedCoverUrl = null;
+            _preloadedLyrics = null;
+        }
+
+        if (preloadedBmp is not null)
+        {
+            _coverRevealStoryboard?.Stop();
+            CoverImage.Source = preloadedBmp;
+            CompactCoverImage.Source = preloadedBmp;
+            CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
+            LyricsMiniCover.Source = preloadedBmp;
+            CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
+            PlayCoverRevealAnimation();
+        }
+        else if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
         {
             var animTrackId = track.VideoId;
             bool revealed = false;
@@ -2987,7 +3540,7 @@ public sealed partial class MainWindow : Window
         PlaybackErrorBar.IsOpen = false;
         UpdateSmtcMetadata(track);
 
-        var lyricsTask = LoadLyricsForTrackAsync(track, playGen);
+        var lyricsTask = LoadLyricsForTrackAsync(track, playGen, preloadedLyrics);
         Task<List<TrackDto>>? upNextTask = resetQueue ? CoreBridge.GetUpNextAsync(track.VideoId) : null;
 
         // Route playback: Signed-in + Maximum quality -> Dedicated off-screen 480x360 PremiumAudioWindow (movie_player 256 kbps)!
@@ -3097,9 +3650,76 @@ public sealed partial class MainWindow : Window
                 SyncQueueIndexAndRender();
             }
         }
+
+        // Automatically preload the next queued track (RAM only, 0 disk writes!)
+        if (playGen == _playGeneration && _currentTrack?.VideoId == track.VideoId)
+        {
+            ScheduleNextTrackPreload();
+        }
     }
 
-    private async Task LoadLyricsForTrackAsync(TrackDto track, long playGen)
+    private void ClearVolatilePreload()
+    {
+        _preloadGeneration++;
+        _preloadedVideoId = null;
+        _preloadedLyrics = null;
+        _preloadedCover = null;
+        _preloadedCoverUrl = null;
+    }
+
+    /// Automatically preloads ONLY the single next queued track into volatile RAM (audio bytes in Rust + lyrics + cover).
+    /// Zero files written to disk; automatically evicted when skipped, reordered, or closed.
+    private void ScheduleNextTrackPreload(int delayMs = 2200)
+    {
+        int nextIdx = QueueHelper.PeekNextTrackIndex(_queue.Count, _queueIndex, _shuffle, _repeatMode);
+        if (nextIdx < 0 || nextIdx >= _queue.Count) return;
+
+        var nextTrack = _queue[nextIdx];
+        if (string.IsNullOrWhiteSpace(nextTrack.VideoId)) return;
+        if (_preloadedVideoId == nextTrack.VideoId && _preloadedLyrics is not null) return;
+
+        long preloadGen = ++_preloadGeneration;
+        var nextVid = nextTrack.VideoId;
+        var nextTitle = nextTrack.Title ?? "";
+        var nextArtist = nextTrack.Artist ?? "";
+        var nextDur = nextTrack.DurationSecs;
+        var nextCoverUrl = !string.IsNullOrEmpty(nextTrack.HighResThumbnailUrl)
+            ? nextTrack.HighResThumbnailUrl
+            : nextTrack.ThumbnailUrl;
+        bool preloadRustAudio = !ShouldUsePremiumMaxAudio();
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (delayMs > 0) await Task.Delay(delayMs);
+                if (preloadGen != _preloadGeneration) return;
+
+                // 1. Preload next audio stream into Rust volatile RAM (only when using Rust WASAPI engine)
+                if (preloadRustAudio)
+                    CoreBridge.PreloadAudio(nextVid);
+
+                // 2. Preload synced/plain lyrics into RAM
+                var lyrics = await CoreBridge.GetLyricsAsync(nextVid, nextTitle, nextArtist, nextDur);
+                if (preloadGen != _preloadGeneration) return;
+
+                // 3. Pre-decode high-res cover art on UI thread & store single volatile RAM slot
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (preloadGen != _preloadGeneration) return;
+                    _preloadedVideoId = nextVid;
+                    _preloadedLyrics = lyrics;
+                    _preloadedCoverUrl = nextCoverUrl;
+                    _preloadedCover = Uri.TryCreate(nextCoverUrl, UriKind.Absolute, out var uri)
+                        ? new BitmapImage(uri)
+                        : null;
+                });
+            }
+            catch { }
+        });
+    }
+
+    private async Task LoadLyricsForTrackAsync(TrackDto track, long playGen, LyricsPayloadDto? preloaded = null)
     {
         _syncedLines.Clear();
         _lyricControls.Clear();
@@ -3107,14 +3727,23 @@ public sealed partial class MainWindow : Window
         LyricsLinesPanel.Children.Clear();
         LyricsScrollView.Visibility = Visibility.Collapsed;
         LyricsEmptyText.Visibility = Visibility.Collapsed;
-        LyricsProgressRing.IsActive = true;
-        LyricsProgressRing.Visibility = Visibility.Visible;
 
-        var payload = await CoreBridge.GetLyricsAsync(track.VideoId, track.Title, track.Artist, track.DurationSecs);
-        if (playGen != _playGeneration || _currentTrack?.VideoId != track.VideoId) return;
-
-        LyricsProgressRing.IsActive = false;
-        LyricsProgressRing.Visibility = Visibility.Collapsed;
+        LyricsPayloadDto payload;
+        if (preloaded is not null)
+        {
+            LyricsProgressRing.IsActive = false;
+            LyricsProgressRing.Visibility = Visibility.Collapsed;
+            payload = preloaded;
+        }
+        else
+        {
+            LyricsProgressRing.IsActive = true;
+            LyricsProgressRing.Visibility = Visibility.Visible;
+            payload = await CoreBridge.GetLyricsAsync(track.VideoId, track.Title, track.Artist, track.DurationSecs);
+            if (playGen != _playGeneration || _currentTrack?.VideoId != track.VideoId) return;
+            LyricsProgressRing.IsActive = false;
+            LyricsProgressRing.Visibility = Visibility.Collapsed;
+        }
 
         if (payload.Kind == "Synced" && payload.Data is JsonElement elem)
         {
@@ -3344,12 +3973,17 @@ public sealed partial class MainWindow : Window
         else CoreBridge.Seek(secs);
     }
 
-    private void PlayerModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void PlayerModeBar_SelectionChanged(FluentTabBar sender, FluentTabSelectionChangedEventArgs args)
     {
-        if (!_initialized) return;
-        CoverStage.Visibility = sender.SelectedItem == ModeCoverItem ? Visibility.Visible : Visibility.Collapsed;
-        LyricsStage.Visibility = sender.SelectedItem == ModeLyricsItem ? Visibility.Visible : Visibility.Collapsed;
-        QueueStage.Visibility = sender.SelectedItem == ModeQueueItem ? Visibility.Visible : Visibility.Collapsed;
+        if (!_initialized || args.SelectedItem is null) return;
+        CoverStage.Visibility = args.SelectedItem == ModeCoverItem ? Visibility.Visible : Visibility.Collapsed;
+        LyricsStage.Visibility = args.SelectedItem == ModeLyricsItem ? Visibility.Visible : Visibility.Collapsed;
+        QueueStage.Visibility = args.SelectedItem == ModeQueueItem ? Visibility.Visible : Visibility.Collapsed;
+
+        int direction = args.OldIndex >= 0 && args.NewIndex != args.OldIndex
+            ? (args.NewIndex > args.OldIndex ? 1 : -1)
+            : 0;
+        PlaySidebarStageTransition(GetActiveSidebarStage(), GetActiveSidebarStageTransform(), direction);
 
         if (LyricsStage.Visibility == Visibility.Visible && _syncedLines.Count > 0)
         {

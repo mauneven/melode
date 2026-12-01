@@ -14,7 +14,9 @@ public class LocalizationTests
         "liked_songs", "play_all", "shuffle_play", "settings_language", "settings_quality",
         "q_max", "q_high", "q_normal", "q_low", "ctx_play_now", "ctx_play_next",
         "ctx_add_queue", "ctx_add_playlist", "ctx_remove_playlist", "ctx_remove_queue",
-        "new_playlist", "edit_playlist", "delete_playlist", "removed_from_playlist"
+        "new_playlist", "edit_playlist", "delete_playlist", "removed_from_playlist",
+        "settings_close_to_tray", "settings_close_to_tray_desc", "toggle_on", "toggle_off",
+        "tray_open", "tray_play", "tray_pause", "tray_exit"
     ];
 
     [Theory]
@@ -181,6 +183,14 @@ public class CoreBridgeIntegrationTests
         Assert.Equal(0, QueueHelper.ComputePrevIndex(5, -1, 0));
         Assert.Equal(4, QueueHelper.ComputePrevIndex(5, 0, 1));
         Assert.Equal(2, QueueHelper.ComputePrevIndex(5, 3, 0));
+
+        // Deterministic next-track RAM preload peek
+        Assert.Equal(1, QueueHelper.PeekNextTrackIndex(5, 0, shuffle: false, repeatMode: 0));
+        Assert.Equal(-1, QueueHelper.PeekNextTrackIndex(5, 4, shuffle: false, repeatMode: 0));
+        Assert.Equal(0, QueueHelper.PeekNextTrackIndex(5, 4, shuffle: false, repeatMode: 1));
+        Assert.Equal(-1, QueueHelper.PeekNextTrackIndex(5, 1, shuffle: true, repeatMode: 0));
+        Assert.Equal(-1, QueueHelper.PeekNextTrackIndex(5, 1, shuffle: false, repeatMode: 2));
+        Assert.Equal(-1, QueueHelper.PeekNextTrackIndex(1, 0, shuffle: false, repeatMode: 1));
     }
 
     [Theory]
@@ -228,5 +238,51 @@ public class CoreBridgeIntegrationTests
         // Clamps cleanly at 0 and maxScroll
         Assert.Equal(0, WheelScrollMath.ComputeNextOffset(20, 20, 500, 240, 1000, 100));
         Assert.Equal(1000, WheelScrollMath.ComputeNextOffset(950, 950, 500, -240, 1000, 100));
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    public void TrayHelper_ShouldHideToTray_RespectsSettingAndExplicitExit(
+        bool closeToTrayEnabled, bool isExplicitExit, bool expectedHide)
+    {
+        Assert.Equal(expectedHide, TrayHelper.ShouldHideToTray(closeToTrayEnabled, isExplicitExit));
+    }
+
+    [Fact]
+    public void TrayHelper_FormatTooltip_FormatsAndClampsToWin32Limit()
+    {
+        Assert.Equal("Melos", TrayHelper.FormatTooltip(null, null));
+        Assert.Equal("Melos", TrayHelper.FormatTooltip("   ", "Artist"));
+        Assert.Equal("Melos — Instant Crush", TrayHelper.FormatTooltip("Instant Crush", ""));
+        Assert.Equal("Melos — Instant Crush · Daft Punk", TrayHelper.FormatTooltip("Instant Crush", "Daft Punk"));
+
+        string longTitle = new string('A', 200);
+        string tooltip = TrayHelper.FormatTooltip(longTitle, "Artist");
+        Assert.Equal(TrayHelper.MaxTooltipLength, tooltip.Length);
+        Assert.EndsWith("…", tooltip);
+    }
+
+    [Fact]
+    public void CoreBridge_CloseToTraySetting_PersistsAcrossSaveAndLoad()
+    {
+        CoreBridge.Init();
+        var original = CoreBridge.GetSettings();
+        try
+        {
+            var disabled = CoreBridge.SaveSettings(original with { CloseToTray = false });
+            Assert.False(disabled.CloseToTray);
+            Assert.False(CoreBridge.GetSettings().CloseToTray);
+
+            var enabled = CoreBridge.SaveSettings(original with { CloseToTray = true });
+            Assert.True(enabled.CloseToTray);
+            Assert.True(CoreBridge.GetSettings().CloseToTray);
+        }
+        finally
+        {
+            CoreBridge.SaveSettings(original);
+        }
     }
 }

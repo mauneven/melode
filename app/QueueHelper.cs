@@ -71,4 +71,15 @@ public static class QueueHelper
             return currentIndex - 1;
         return repeatMode == 1 ? count - 1 : 0;
     }
+
+    /// Deterministically peeks the next queued track index for background RAM preloading.
+    /// Returns -1 when shuffle is active, repeat-one is active, or at end of queue without repeat-all.
+    public static int PeekNextTrackIndex(int count, int currentIndex, bool shuffle, int repeatMode)
+    {
+        if (count <= 1 || shuffle || repeatMode == 2 || currentIndex < 0 || currentIndex >= count)
+            return -1;
+        if (currentIndex + 1 < count)
+            return currentIndex + 1;
+        return repeatMode == 1 ? 0 : -1;
+    }
 }

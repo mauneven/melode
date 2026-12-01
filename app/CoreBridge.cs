@@ -7,7 +7,8 @@ namespace Melos;
 public record AppSettingsDto(
     [property: JsonPropertyName("language")] string Language,
     [property: JsonPropertyName("audio_quality")] string AudioQuality,
-    [property: JsonPropertyName("sidebar_width")] double SidebarWidth = 392.0
+    [property: JsonPropertyName("sidebar_width")] double SidebarWidth = 392.0,
+    [property: JsonPropertyName("close_to_tray")] bool CloseToTray = true
 );
 
 public record TrackDto(
@@ -182,6 +183,9 @@ public static class CoreBridge
     private static extern IntPtr melos_play([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId, double durationHint);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void melos_preload([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_get_up_next([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -245,6 +249,7 @@ public static class CoreBridge
     }
 
     public static void Init() => melos_init();
+    public static void PreloadAudio(string videoId) { if (!string.IsNullOrWhiteSpace(videoId)) melos_preload(videoId); }
     public static void Pause() => melos_pause();
     public static void Resume() => melos_resume();
     public static void Stop() => melos_stop();
@@ -255,7 +260,7 @@ public static class CoreBridge
     public static AppSettingsDto GetSettings()
     {
         var (data, _) = Unwrap<AppSettingsDto>(melos_get_settings());
-        return data ?? new AppSettingsDto("es", "max", 392.0);
+        return data ?? new AppSettingsDto("es", "max", 392.0, true);
     }
 
     public static AppSettingsDto SaveSettings(AppSettingsDto settings)

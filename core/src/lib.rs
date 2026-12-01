@@ -379,6 +379,21 @@ pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64)
         let sess = current_session();
         let settings = current_settings();
 
+        // Instant volatile RAM preload hit -> zero network round-trip!
+        if let Some(preloaded) = c.audio.take_preloaded(&vid, &settings.audio_quality) {
+            let info = AudioStreamInfo {
+                bitrate_kbps: preloaded.bitrate_kbps,
+                itag: preloaded.itag,
+                duration_secs: if preloaded.duration_secs > 0.0 {
+                    preloaded.duration_secs
+                } else {
+                    duration_hint
+                },
+            };
+            c.audio.load_preloaded_async(&c.rt, preloaded, gen);
+            return Ok(info);
+        }
+
         let cands_res = c.rt.block_on(innertube::get_audio_candidates(
             &c.client,
             &vid,
@@ -408,6 +423,36 @@ pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64)
             }
         }
     })
+}
+
+/// Non-blocking single-track volatile RAM preload for the next queued song (0 disk writes).
+#[no_mangle]
+pub unsafe extern "C" fn melos_preload(video_id: *const c_char) {
+    let vid = from_c_str(video_id);
+    ffi_guard_void(move || {
+        if vid.trim().is_empty() {
+            return;
+        }
+        let c = ctx();
+        let settings = current_settings();
+        if c.audio.has_preloaded(&vid, &settings.audio_quality) {
+            return;
+        }
+        let pgen = c.audio.begin_preload_generation();
+        let sess = current_session();
+        let client = c.client.clone();
+        let quality = settings.audio_quality;
+
+        c.rt.spawn(async move {
+            if let Ok(cands) =
+                innertube::get_audio_candidates(&client, &vid, &quality, sess.as_ref()).await
+            {
+                let c2 = ctx();
+                c2.audio
+                    .preload_candidates_async(&c2.rt, client, vid, quality, cands, pgen);
+            }
+        });
+    });
 }
 
 #[no_mangle]
@@ -513,6 +558,7 @@ pub unsafe extern "C" fn melos_sign_in_cookies(cookie_header: *const c_char) -> 
 #[no_mangle]
 pub extern "C" fn melos_sign_out() {
     ffi_guard_void(|| {
+        ctx().audio.clear_preload();
         auth::clear_saved_session();
         if let Ok(mut guard) = ctx().session.lock() {
             *guard = None;
@@ -612,6 +658,43 @@ mod tests {
     }
 
     #[test]
+    fn unit_audio_preload_single_slot_hit_miss_and_clear() {
+        let engine = audio::AudioEngine::new();
+        assert!(!engine.has_preloaded("vid_a", "high"));
+
+        engine.store_preloaded(audio::PreloadedAudio {
+            video_id: "vid_a".into(),
+            quality: "high".into(),
+            bytes: vec![1, 2, 3, 4],
+            bitrate_kbps: 128,
+            itag: 140,
+            duration_secs: 200.0,
+        });
+        assert!(engine.has_preloaded("vid_a", "high"));
+        // Different quality is a miss
+        assert!(!engine.has_preloaded("vid_a", "low"));
+        assert!(engine.take_preloaded("vid_a", "low").is_none());
+
+        // Matching quality consumes once and frees RAM slot
+        let taken = engine.take_preloaded("vid_a", "high");
+        assert!(taken.is_some());
+        assert_eq!(taken.unwrap().bytes.len(), 4);
+        assert!(!engine.has_preloaded("vid_a", "high"));
+
+        // Storing a second track replaces previous single slot; clear_preload frees it
+        engine.store_preloaded(audio::PreloadedAudio {
+            video_id: "vid_b".into(),
+            quality: "high".into(),
+            bytes: vec![9, 9],
+            bitrate_kbps: 128,
+            itag: 140,
+            duration_secs: 180.0,
+        });
+        engine.clear_preload();
+        assert!(!engine.has_preloaded("vid_b", "high"));
+    }
+
+    #[test]
     fn live_search_home_explore_lyrics_and_audio_decode() {
         let rt = Runtime::new().unwrap();
         let client = Client::builder()
@@ -690,5 +773,20 @@ mod tests {
                 pcm
             );
         });
+    }
+
+    #[test]
+    fn settings_close_to_tray_defaults_true_and_roundtrips() {
+        let def = AppSettings::default();
+        assert!(def.close_to_tray);
+
+        let legacy_json = r#"{"language":"es","audio_quality":"max","sidebar_width":400.0}"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy settings json");
+        assert!(parsed.close_to_tray);
+
+        let disabled_json =
+            r#"{"language":"en","audio_quality":"high","sidebar_width":392.0,"close_to_tray":false}"#;
+        let disabled: AppSettings = serde_json::from_str(disabled_json).expect("disabled json");
+        assert!(!disabled.close_to_tray);
     }
 }

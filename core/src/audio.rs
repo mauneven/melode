@@ -13,6 +13,17 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+const MAX_PRELOAD_BYTES: usize = 32 * 1024 * 1024; // 32 MB volatile RAM cap per preloaded track
+
+pub struct PreloadedAudio {
+    pub video_id: String,
+    pub quality: String,
+    pub bytes: Vec<u8>,
+    pub bitrate_kbps: u32,
+    pub itag: u32,
+    pub duration_secs: f64,
+}
+
 struct PcmBuffer {
     samples: Vec<f32>,
     cursor: usize,
@@ -29,6 +40,8 @@ struct MetaStatus {
 pub struct AudioEngine {
     pcm: Arc<Mutex<PcmBuffer>>,
     meta: Arc<Mutex<MetaStatus>>,
+    preload: Arc<Mutex<Option<PreloadedAudio>>>,
+    preload_gen: Arc<AtomicU64>,
     is_playing: Arc<AtomicBool>,
     track_ended: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
@@ -48,6 +61,8 @@ impl AudioEngine {
             cursor: 0,
             decode_finished: false,
         }));
+        let preload = Arc::new(Mutex::new(None));
+        let preload_gen = Arc::new(AtomicU64::new(0));
         let is_playing = Arc::new(AtomicBool::new(false));
         let track_ended = Arc::new(AtomicBool::new(false));
         let volume_bits = Arc::new(AtomicU32::new(0.85_f32.to_bits()));
@@ -67,6 +82,8 @@ impl AudioEngine {
                     bitrate_kbps: 0,
                     error: None,
                 })),
+                preload,
+                preload_gen,
                 is_playing,
                 track_ended,
                 volume_bits,
@@ -82,6 +99,8 @@ impl AudioEngine {
                     bitrate_kbps: 0,
                     error: Some(err),
                 })),
+                preload,
+                preload_gen,
                 is_playing,
                 track_ended,
                 volume_bits,
@@ -225,6 +244,156 @@ impl AudioEngine {
         });
     }
 
+    pub fn has_preloaded(&self, video_id: &str, quality: &str) -> bool {
+        self.preload
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| p.video_id == video_id && p.quality == quality))
+            .unwrap_or(false)
+    }
+
+    pub fn store_preloaded(&self, item: PreloadedAudio) {
+        if item.bytes.len() <= MAX_PRELOAD_BYTES {
+            if let Ok(mut g) = self.preload.lock() {
+                *g = Some(item);
+            }
+        }
+    }
+
+    pub fn take_preloaded(&self, video_id: &str, quality: &str) -> Option<PreloadedAudio> {
+        let mut g = self.preload.lock().ok()?;
+        let matches = g
+            .as_ref()
+            .map(|p| p.video_id == video_id && p.quality == quality)
+            .unwrap_or(false);
+        if matches { g.take() } else { None }
+    }
+
+    pub fn clear_preload(&self) {
+        self.preload_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut g) = self.preload.lock() {
+            *g = None;
+        }
+    }
+
+    /// Cancels any previous preload and begins downloading the next queued track into volatile RAM only (0 disk writes).
+    pub fn begin_preload_generation(&self) -> u64 {
+        self.preload_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn preload_candidates_async(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        client: Client,
+        video_id: String,
+        quality: String,
+        candidates: Vec<AudioStreamCandidate>,
+        pgen: u64,
+    ) {
+        if self.preload_gen.load(Ordering::SeqCst) != pgen || self.has_preloaded(&video_id, &quality) {
+            return;
+        }
+
+        let preload = self.preload.clone();
+        let preload_gen = self.preload_gen.clone();
+
+        rt.spawn(async move {
+            for cand in candidates {
+                if preload_gen.load(Ordering::SeqCst) != pgen {
+                    return;
+                }
+                if cand.content_length.unwrap_or(0) as usize > MAX_PRELOAD_BYTES {
+                    continue;
+                }
+                match download_candidate(&client, &cand, pgen, &preload_gen).await {
+                    Ok(bytes) if bytes.len() > 8192 && bytes.len() <= MAX_PRELOAD_BYTES => {
+                        if preload_gen.load(Ordering::SeqCst) != pgen {
+                            return;
+                        }
+                        if let Ok(mut g) = preload.lock() {
+                            *g = Some(PreloadedAudio {
+                                video_id,
+                                quality,
+                                bytes,
+                                bitrate_kbps: cand.bitrate_kbps,
+                                itag: cand.itag,
+                                duration_secs: cand.duration_secs,
+                            });
+                        }
+                        return;
+                    }
+                    _ => continue,
+                }
+            }
+        });
+    }
+
+    /// Decodes an already RAM-preloaded track directly into the WASAPI PCM ring with zero network latency!
+    pub fn load_preloaded_async(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        preloaded: PreloadedAudio,
+        gen: u64,
+    ) {
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if preloaded.duration_secs > 0.0 {
+            self.duration_ms
+                .store((preloaded.duration_secs * 1000.0) as u64, Ordering::Relaxed);
+        }
+        if let Ok(mut m) = self.meta.lock() {
+            m.bitrate_kbps = preloaded.bitrate_kbps;
+            m.error = None;
+        }
+
+        let pcm = self.pcm.clone();
+        let meta = self.meta.clone();
+        let is_playing = self.is_playing.clone();
+        let generation = self.generation.clone();
+        let duration_ms = self.duration_ms.clone();
+        let target_rate = self.output_sample_rate;
+
+        rt.spawn(async move {
+            let gen_c = generation.clone();
+            let meta_c = meta.clone();
+            let is_playing_c = is_playing.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                decode_mp4_audio_track(
+                    preloaded.bytes,
+                    target_rate,
+                    gen,
+                    gen_c,
+                    pcm,
+                    meta_c,
+                    is_playing_c,
+                    duration_ms,
+                )
+            })
+            .await;
+
+            if generation.load(Ordering::SeqCst) == gen {
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        is_playing.store(false, Ordering::SeqCst);
+                        if let Ok(mut m) = meta.lock() {
+                            m.status = "error".into();
+                            m.error = Some(e);
+                        }
+                    }
+                    Err(e) => {
+                        is_playing.store(false, Ordering::SeqCst);
+                        if let Ok(mut m) = meta.lock() {
+                            m.status = "error".into();
+                            m.error = Some(format!("Error decodificando precarga: {e}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     pub fn play(&self) {
         self.is_playing.store(true, Ordering::SeqCst);
         if let Ok(mut m) = self.meta.lock() {
@@ -245,6 +414,7 @@ impl AudioEngine {
 
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.clear_preload();
         self.is_playing.store(false, Ordering::SeqCst);
         self.track_ended.store(false, Ordering::SeqCst);
         if let Ok(mut buf) = self.pcm.lock() {
