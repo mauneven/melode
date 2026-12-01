@@ -28,7 +28,8 @@ public sealed partial class SignInWindow : Window
     {
         try
         {
-            await AuthWebView.EnsureCoreWebView2Async();
+            var env = await WebViewEnv.GetSharedEnvironmentAsync();
+            await AuthWebView.EnsureCoreWebView2Async(env);
             var core = AuthWebView.CoreWebView2;
 
             core.NavigationStarting += (_, _) =>

@@ -394,6 +394,12 @@ pub extern "C" fn melos_sign_out() {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn melos_get_session_cookies() -> *mut c_char {
+    let cookie = current_session().map(|s| s.cookie).unwrap_or_default();
+    to_c_json(Ok(cookie))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,6 +34,12 @@ pub struct AppSettings {
     pub language: String,
     /// "max" | "high" | "normal" | "low"
     pub audio_quality: String,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f64,
+}
+
+fn default_sidebar_width() -> f64 {
+    392.0
 }
 
 impl Default for AppSettings {
@@ -41,6 +47,7 @@ impl Default for AppSettings {
         Self {
             language: "es".into(),
             audio_quality: "max".into(),
+            sidebar_width: default_sidebar_width(),
         }
     }
 }

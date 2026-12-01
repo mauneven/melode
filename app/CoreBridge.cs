@@ -6,7 +6,8 @@ namespace Melos;
 
 public record AppSettingsDto(
     [property: JsonPropertyName("language")] string Language,
-    [property: JsonPropertyName("audio_quality")] string AudioQuality
+    [property: JsonPropertyName("audio_quality")] string AudioQuality,
+    [property: JsonPropertyName("sidebar_width")] double SidebarWidth = 392.0
 );
 
 public record TrackDto(
@@ -186,6 +187,9 @@ public static class CoreBridge
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern void melos_sign_out();
 
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_get_session_cookies();
+
     private static string ConsumeString(IntPtr ptr)
     {
         if (ptr == IntPtr.Zero) return "{}";
@@ -212,7 +216,7 @@ public static class CoreBridge
     public static AppSettingsDto GetSettings()
     {
         var (data, _) = Unwrap<AppSettingsDto>(melos_get_settings());
-        return data ?? new AppSettingsDto("es", "max");
+        return data ?? new AppSettingsDto("es", "max", 392.0);
     }
 
     public static AppSettingsDto SaveSettings(AppSettingsDto settings)
@@ -232,6 +236,12 @@ public static class CoreBridge
     {
         var (data, _) = Unwrap<AccountInfoDto>(melos_get_account());
         return data ?? new AccountInfoDto(false, "", "", null, false);
+    }
+
+    public static string GetSessionCookies()
+    {
+        var (data, _) = Unwrap<string>(melos_get_session_cookies());
+        return data ?? string.Empty;
     }
 
     public static Task<(List<TrackDto>? Data, string? Error)> SearchAsync(string query, string filter) =>

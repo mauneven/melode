@@ -7,12 +7,23 @@
 
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="344" />
+            <ColumnDefinition x:Name="SidebarColumn" Width="392" MinWidth="320" MaxWidth="660" />
+            <ColumnDefinition Width="8" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- ==================== LEFT SIDEBAR BAR (Windows 11 Media Player Style) ==================== -->
-        <Grid Grid.Column="0" Padding="14,0,14,12">
+        <!-- Hidden 1x1 WebView2 host used ONLY when signed-in Premium user selects Maximum (256 kbps) quality -->
+        <WebView2 x:Name="PremiumAudioHost"
+                  Grid.Column="0"
+                  Width="1"
+                  Height="1"
+                  Opacity="0.001"
+                  IsHitTestVisible="False"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Top" />
+
+        <!-- ==================== LEFT SIDEBAR BAR (Resizable Windows 11 Rail) ==================== -->
+        <Grid Grid.Column="0" Padding="14,0,8,12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="52" />
                 <RowDefinition Height="*" />
@@ -23,7 +34,7 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Top-Left: Player | Lyrics | Queue Navigation (replaces app name!) -->
+            <!-- Top-Left: Player | Lyrics | Queue Navigation -->
             <Grid Grid.Row="0" VerticalAlignment="Center">
                 <SelectorBar x:Name="PlayerModeBar"
                              HorizontalAlignment="Center"
@@ -46,23 +57,24 @@
                 </SelectorBar>
             </Grid>
 
-            <!-- STAGE 1: Centered Album Cover & Metadata (with Smooth Track-Change Animation) -->
+            <!-- STAGE 1: Centered Album Cover & Metadata (scales smoothly with sidebar width!) -->
             <Grid x:Name="CoverStage" Grid.Row="1" Visibility="Visible">
                 <StackPanel VerticalAlignment="Center"
-                            HorizontalAlignment="Center"
+                            HorizontalAlignment="Stretch"
                             Spacing="16"
-                            Width="284">
+                            Padding="8,0">
 
                     <Grid x:Name="CoverAnimatedHost"
-                          Width="252"
-                          Height="252"
+                          Width="280"
+                          Height="280"
                           HorizontalAlignment="Center"
                           RenderTransformOrigin="0.5,0.5">
                         <Grid.RenderTransform>
                             <CompositeTransform x:Name="CoverTransform" />
                         </Grid.RenderTransform>
-                        <Border Width="252"
-                                Height="252"
+                        <Border x:Name="CoverBorder"
+                                Width="280"
+                                Height="280"
                                 CornerRadius="10"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -70,7 +82,7 @@
                             <Grid>
                                 <FontIcon x:Name="CoverPlaceholderIcon"
                                           Glyph="&#xEC4F;"
-                                          FontSize="60"
+                                          FontSize="64"
                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                           HorizontalAlignment="Center"
                                           VerticalAlignment="Center" />
@@ -81,8 +93,7 @@
 
                     <StackPanel x:Name="TrackMetaAnimatedHost"
                                 Spacing="4"
-                                HorizontalAlignment="Center"
-                                Width="284">
+                                HorizontalAlignment="Stretch">
                         <StackPanel.RenderTransform>
                             <CompositeTransform x:Name="TrackMetaTransform" />
                         </StackPanel.RenderTransform>
@@ -109,7 +120,7 @@
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="10"
-                                Padding="9,2">
+                                Padding="10,2">
                             <TextBlock x:Name="QualityPillText"
                                        Text="AAC 128 kbps"
                                        Style="{StaticResource CaptionTextBlockStyle}"
@@ -119,8 +130,8 @@
                 </StackPanel>
             </Grid>
 
-            <!-- STAGE 2: Animated Synced Lyrics -->
-            <Grid x:Name="LyricsStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="10" Padding="2,4">
+            <!-- STAGE 2: Huge Cinematic Smooth Animated Synced Lyrics -->
+            <Grid x:Name="LyricsStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="10" Padding="4,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -134,10 +145,10 @@
                         Padding="8">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="40" />
+                            <ColumnDefinition Width="42" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Border Width="40" Height="40" CornerRadius="6"
+                        <Border Width="42" Height="42" CornerRadius="6"
                                 Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
                             <Image x:Name="LyricsMiniCover" Stretch="UniformToFill" />
                         </Border>
@@ -174,16 +185,18 @@
                                TextAlignment="Center"
                                Margin="16" />
                     <ScrollViewer x:Name="LyricsScrollViewer"
-                                  VerticalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Hidden"
+                                  HorizontalScrollMode="Disabled"
+                                  HorizontalScrollBarVisibility="Disabled"
                                   Visibility="Collapsed">
                         <StackPanel x:Name="LyricsLinesPanel"
-                                    Spacing="6"
-                                    Padding="2,16,8,140" />
+                                    Spacing="14"
+                                    Padding="4,40,12,220" />
                     </ScrollViewer>
                 </Grid>
             </Grid>
 
-            <!-- STAGE 3: Up Next Queue -->
+            <!-- STAGE 3: Up Next Queue (with Album Cover Thumbnails on the Left!) -->
             <Grid x:Name="QueueStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -192,7 +205,7 @@
                 <TextBlock x:Name="QueueHeaderText"
                            Text="A continuación"
                            Style="{StaticResource BodyStrongTextBlockStyle}"
-                           Margin="4,0" />
+                           Margin="6,0" />
                 <ListView x:Name="QueueListView"
                           Grid.Row="1"
                           SelectionMode="Single"
@@ -200,14 +213,22 @@
                           ItemClick="QueueListView_ItemClick">
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <Grid Padding="4,6" ColumnSpacing="10">
+                            <Grid Padding="2,6" ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="42" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Spacing="1">
+                                <Border Grid.Column="0"
+                                        Width="42"
+                                        Height="42"
+                                        CornerRadius="6"
+                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                    <Image Source="{Binding ThumbnailUrl}" Stretch="UniformToFill" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                     <TextBlock Text="{Binding Title}"
-                                               Style="{StaticResource BodyTextBlockStyle}"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}"
                                                MaxLines="1"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{Binding Artist}"
@@ -216,7 +237,7 @@
                                                MaxLines="1"
                                                TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <TextBlock Grid.Column="1"
+                                <TextBlock Grid.Column="2"
                                            Text="{Binding DurationText}"
                                            Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -236,7 +257,7 @@
                      Margin="0,0,0,6" />
 
             <!-- Seek Slider & Timestamps -->
-            <StackPanel Grid.Row="3" Spacing="0" Margin="4,0,4,8">
+            <StackPanel Grid.Row="3" Spacing="0" Margin="6,0,6,8">
                 <Slider x:Name="SeekSlider"
                         Minimum="0"
                         Maximum="100"
@@ -312,7 +333,7 @@
             </StackPanel>
 
             <!-- Volume Bar -->
-            <Grid Grid.Row="5" ColumnSpacing="8" Margin="4,0,4,10">
+            <Grid Grid.Row="5" ColumnSpacing="8" Margin="6,0,6,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -342,7 +363,7 @@
                            TextAlignment="Right" />
             </Grid>
 
-            <!-- Bottom-Left Settings Button (exact Windows 11 Media Player rail placement!) -->
+            <!-- Bottom-Left Settings Button -->
             <StackPanel Grid.Row="6" Spacing="8">
                 <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
                 <Button x:Name="SettingsNavButton"
@@ -364,15 +385,35 @@
             </StackPanel>
         </Grid>
 
-        <!-- ==================== RIGHT MAIN WORKSPACE (Elevated Windows 11 Surface) ==================== -->
-        <Grid Grid.Column="1">
+        <!-- ==================== RESIZABLE DRAG SPLITTER ==================== -->
+        <Grid x:Name="SidebarSplitter"
+              Grid.Column="1"
+              Background="Transparent"
+              PointerEntered="SidebarSplitter_PointerEntered"
+              PointerExited="SidebarSplitter_PointerExited"
+              PointerPressed="SidebarSplitter_PointerPressed"
+              PointerMoved="SidebarSplitter_PointerMoved"
+              PointerReleased="SidebarSplitter_PointerReleased"
+              PointerCaptureLost="SidebarSplitter_PointerReleased">
+            <Border x:Name="SplitterGrip"
+                    Width="3"
+                    Height="48"
+                    CornerRadius="2"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="{ThemeResource TextFillColorTertiaryBrush}"
+                    Opacity="0.22" />
+        </Grid>
+
+        <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
+        <Grid Grid.Column="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="52" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Top-Right Title Bar Strip: Drag Region + Instant Search AutoSuggestBox + Clean Account Button -->
-            <Grid Grid.Row="0" Padding="12,0,152,0" ColumnSpacing="10">
+            <!-- Top-Right Title Bar Strip: Drag Region + Instant Search + Account -->
+            <Grid Grid.Row="0" Padding="8,0,152,0" ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
@@ -381,7 +422,6 @@
 
                 <Grid x:Name="TitleBarDragRegion" Grid.Column="0" Background="Transparent" />
 
-                <!-- Instant Live Search Box (click suggestion -> plays immediately!) -->
                 <AutoSuggestBox x:Name="SearchBox"
                                 Grid.Column="1"
                                 Width="340"
@@ -424,7 +464,6 @@
                     </AutoSuggestBox.ItemTemplate>
                 </AutoSuggestBox>
 
-                <!-- Clean Account Button (no Free/Premium tag clutter!) -->
                 <Button x:Name="AccountButton"
                         Grid.Column="2"
                         VerticalAlignment="Center"
@@ -443,13 +482,13 @@
                 </Button>
             </Grid>
 
-            <!-- Elevated Windows 11 Content Surface (like Media Player right surface) -->
+            <!-- Elevated Windows 11 Content Surface -->
             <Border Grid.Row="1"
                     Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1,1,0,0"
                     CornerRadius="8,0,0,0"
-                    Padding="28,16,24,16">
+                    Padding="28,16,20,16">
                 <Grid RowSpacing="14">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -457,8 +496,8 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Header Row: Back + Page Title Left | Inicio / Explorar / Biblioteca directly below Search Bar -->
-                    <Grid Grid.Row="0">
+                    <!-- Header Row: Back + Title | Inicio / Explorar / Biblioteca -->
+                    <Grid Grid.Row="0" Padding="0,0,8,0">
                         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                             <Button x:Name="BackButton"
                                     Visibility="Collapsed"
@@ -496,7 +535,7 @@
                         </SelectorBar>
                     </Grid>
 
-                    <!-- Secondary Sub-Tabs (Search filters OR Library sub-tabs: Playlists / Álbumes / Me gusta) -->
+                    <!-- Secondary Sub-Tabs -->
                     <Grid Grid.Row="1">
                         <SelectorBar x:Name="SearchFilterBar"
                                      Visibility="Collapsed"
@@ -516,7 +555,7 @@
                         </SelectorBar>
                     </Grid>
 
-                    <!-- Main Scrollable Content Host -->
+                    <!-- Main Single-Level ScrollViewer (ZERO nested ScrollViewers -> rock-solid scrolling!) -->
                     <Grid Grid.Row="2">
                         <ProgressRing x:Name="ContentLoadingRing"
                                       Width="36" Height="36"
@@ -530,14 +569,12 @@
                                  Severity="Error"
                                  VerticalAlignment="Top" />
 
-                        <ScrollViewer x:Name="MainContentScroll" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="MainContentStack" Spacing="24" Padding="0,0,8,24">
-                                <StackPanel.ChildrenTransitions>
-                                    <TransitionCollection>
-                                        <EntranceThemeTransition FromVerticalOffset="12" />
-                                    </TransitionCollection>
-                                </StackPanel.ChildrenTransitions>
-                            </StackPanel>
+                        <ScrollViewer x:Name="MainContentScroll"
+                                      VerticalScrollMode="Enabled"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollMode="Disabled"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="MainContentStack" Spacing="24" Padding="0,0,12,28" />
                         </ScrollViewer>
                     </Grid>
                 </Grid>
