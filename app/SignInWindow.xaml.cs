@@ -42,13 +42,27 @@ public sealed partial class SignInWindow : Window
 
             core.NavigationCompleted += async (_, _) =>
             {
-                DispatcherQueue.TryEnqueue(() => LoadingBar.Visibility = Visibility.Collapsed);
-                await TryCaptureSessionCookiesAsync();
+                try
+                {
+                    DispatcherQueue.TryEnqueue(() => LoadingBar.Visibility = Visibility.Collapsed);
+                    await TryCaptureSessionCookiesAsync();
+                }
+                catch (Exception ex)
+                {
+                    AudioQualityHelper.LogDiagnostic($"SignInWindow NavigationCompleted error: {ex.Message}");
+                }
             };
 
             core.SourceChanged += async (_, _) =>
             {
-                await TryCaptureSessionCookiesAsync();
+                try
+                {
+                    await TryCaptureSessionCookiesAsync();
+                }
+                catch (Exception ex)
+                {
+                    AudioQualityHelper.LogDiagnostic($"SignInWindow SourceChanged error: {ex.Message}");
+                }
             };
 
             // Direct official Google login redirecting to YouTube Music (localized to app language)

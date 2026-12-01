@@ -230,10 +230,18 @@ public static class CoreBridge
 
     private static (T? Data, string? Error) Unwrap<T>(IntPtr ptr)
     {
-        var json = ConsumeString(ptr);
-        var env = JsonSerializer.Deserialize<FfiEnvelope<T>>(json);
-        if (env is null) return (default, "Error interno leyendo respuesta");
-        return env.Ok ? (env.Data, null) : (default, env.Error ?? "Error desconocido");
+        try
+        {
+            var json = ConsumeString(ptr);
+            var env = JsonSerializer.Deserialize<FfiEnvelope<T>>(json);
+            if (env is null) return (default, "Error interno leyendo respuesta");
+            return env.Ok ? (env.Data, null) : (default, env.Error ?? "Error desconocido");
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"CoreBridge.Unwrap<{typeof(T).Name}> EXCEPTION: {ex.Message}");
+            return (default, ex.Message);
+        }
     }
 
     public static void Init() => melos_init();

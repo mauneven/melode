@@ -310,11 +310,18 @@ public sealed partial class PremiumAudioWindow : Window
 
             core.NavigationCompleted += async (_, args) =>
             {
-                AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow NavigationCompleted ok={args.IsSuccess} url={core.Source}");
-                var target = _targetVideoId ?? "";
-                var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
-                var m = _muted ? "true" : "false";
-                await ExecJsAsync($"window.__melosSetTarget && window.__melosSetTarget('{target}', {v}, {m})");
+                try
+                {
+                    AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow NavigationCompleted ok={args.IsSuccess} url={core.Source}");
+                    var target = _targetVideoId ?? "";
+                    var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
+                    var m = _muted ? "true" : "false";
+                    await ExecJsAsync($"window.__melosSetTarget && window.__melosSetTarget('{target}', {v}, {m})");
+                }
+                catch (Exception ex)
+                {
+                    AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow NavigationCompleted error: {ex.Message}");
+                }
             };
 
             _ready = true;
@@ -382,8 +389,15 @@ public sealed partial class PremiumAudioWindow : Window
         if (_targetVideoId != videoId) return;
 
         // 2. Always navigate cleanly to watch?v={videoId} so YouTube Music's SPA plays the EXACT track (never stale radio!)
-        AudioQualityHelper.LogDiagnostic($"Navigating PremiumAudioWindow to watch?v={videoId}");
-        AudioWebView.CoreWebView2.Navigate($"https://music.youtube.com/watch?v={videoId}");
+        try
+        {
+            AudioQualityHelper.LogDiagnostic($"Navigating PremiumAudioWindow to watch?v={videoId}");
+            AudioWebView.CoreWebView2.Navigate($"https://music.youtube.com/watch?v={videoId}");
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow Navigate error for {videoId}: {ex.Message}");
+        }
     }
 
     public Task PauseAsync() =>

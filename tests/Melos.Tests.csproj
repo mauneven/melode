@@ -17,6 +17,7 @@
   <ItemGroup>
     <Compile Include="..\app\Localization.cs" Link="Localization.cs" />
     <Compile Include="..\app\AudioQualityHelper.cs" Link="AudioQualityHelper.cs" />
+    <Compile Include="..\app\QueueHelper.cs" Link="QueueHelper.cs" />
     <Compile Include="..\app\CoreBridge.cs" Link="CoreBridge.cs" />
   </ItemGroup>
 

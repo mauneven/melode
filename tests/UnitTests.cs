@@ -125,4 +125,61 @@ public class CoreBridgeIntegrationTests
         var lyrics = await CoreBridge.GetLyricsAsync("khnokW3Mw24", "Instant Crush", "Daft Punk", 337.0);
         Assert.Equal("Synced", lyrics.Kind);
     }
+
+    [Fact]
+    public void QueueHelper_PlayDifferentPlaylist_FiltersUnplayableAndMapsStartIndex()
+    {
+        var salsaPlaylist = new List<TrackDto>
+        {
+            new("", null, "Unavailable Track", "Unknown", null, 0, "", "", "", false),
+            new("salsa_1", null, "Llorarás", "Oscar D'León", null, 230, "3:50", "", "", false),
+            new("   ", null, "Region Locked", "Unknown", null, 0, "", "", "", false),
+            new("salsa_2", null, "Pedro Navaja", "Rubén Blades", null, 441, "7:21", "", "", false),
+        };
+
+        // Clicking Play All (index 0) skips unavailable track and starts at salsa_1
+        var (playable0, start0) = QueueHelper.BuildPlayableQueue(salsaPlaylist, 0, t => t.VideoId);
+        Assert.Equal(2, playable0.Count);
+        Assert.Equal(0, start0);
+        Assert.Equal("salsa_1", playable0[start0].VideoId);
+
+        // Clicking track at original index 3 (salsa_2) maps cleanly to playable index 1
+        var (playable3, start3) = QueueHelper.BuildPlayableQueue(salsaPlaylist, 3, t => t.VideoId);
+        Assert.Equal(1, start3);
+        Assert.Equal("salsa_2", playable3[start3].VideoId);
+
+        // Previous playing track from another playlist returns -1 via FindTrackIndex,
+        // while the new target track resolves cleanly to its exact index
+        Assert.Equal(-1, QueueHelper.FindTrackIndex(playable0, "other_song_id", t => t.VideoId));
+        Assert.Equal(0, QueueHelper.FindTrackIndex(playable0, playable0[start0].VideoId, t => t.VideoId));
+    }
+
+    [Fact]
+    public void QueueHelper_EmptyOrAllUnplayable_ReturnsEmptyAndMinusOne()
+    {
+        var unplayable = new List<TrackDto>
+        {
+            new("", null, "Missing", "A", null, 0, "", "", "", false)
+        };
+        var (playable, start) = QueueHelper.BuildPlayableQueue(unplayable, 0, t => t.VideoId);
+        Assert.Empty(playable);
+        Assert.Equal(-1, start);
+    }
+
+    [Fact]
+    public void QueueHelper_NextAndPrevBounds_NeverOutOfRange()
+    {
+        Assert.Equal(-1, QueueHelper.ComputeNextIndex(0, -1, false, 0, _ => 0));
+        Assert.Equal(0, QueueHelper.ComputeNextIndex(5, -1, false, 0, _ => 0));
+        Assert.Equal(2, QueueHelper.ComputeNextIndex(5, 1, false, 0, _ => 0));
+        Assert.Equal(-1, QueueHelper.ComputeNextIndex(5, 4, false, 0, _ => 0));
+        Assert.Equal(0, QueueHelper.ComputeNextIndex(5, 4, false, 1, _ => 0));
+        // Shuffle avoids repeating currentIndex when count > 1
+        Assert.Equal(2, QueueHelper.ComputeNextIndex(5, 1, true, 0, _ => 1));
+
+        Assert.Equal(-1, QueueHelper.ComputePrevIndex(0, 0, 0));
+        Assert.Equal(0, QueueHelper.ComputePrevIndex(5, -1, 0));
+        Assert.Equal(4, QueueHelper.ComputePrevIndex(5, 0, 1));
+        Assert.Equal(2, QueueHelper.ComputePrevIndex(5, 3, 0));
+    }
 }
