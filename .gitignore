@@ -1,0 +1,12 @@
+/target
+Cargo.lock
+*.pdb
+*.msix
+*.appx
+*.pfx
+*.cer
+.DS_Store
+Thumbs.db
+*.log
+.env
+session.dat
