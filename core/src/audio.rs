@@ -295,10 +295,16 @@ impl AudioEngine {
         };
 
         let track_ended = self.track_ended.swap(false, Ordering::SeqCst);
+        let playing_flag = self.is_playing.load(Ordering::Relaxed);
         let m = self
             .meta
             .lock()
-            .map(|g| g.clone())
+            .map(|mut g| {
+                if (track_ended || !playing_flag) && g.status == "playing" {
+                    g.status = "paused".into();
+                }
+                g.clone()
+            })
             .unwrap_or(MetaStatus {
                 status: "stopped".into(),
                 bitrate_kbps: 0,

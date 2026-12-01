@@ -247,9 +247,10 @@ public sealed partial class PremiumAudioWindow : Window
                             const dur = Number(p.getDuration ? p.getDuration() : 0) || 0;
                             const pos = Number(p.getCurrentTime ? p.getCurrentTime() : 0) || 0;
 
-                            // Check audio format once every 1.5s until known (checks getStatsForNerds + last 30 network entries max)
+                            // Refresh audio format from getStatsForNerds every 4s (catches ABR step-ups 140 -> 251/774/141!)
                             const now = Date.now();
-                            if (!window.__melosCachedAfmt && (now - window.__melosLastAfmtCheck > 1500)) {
+                            const intervalMs = window.__melosCachedAfmt ? 4000 : 1200;
+                            if (now - window.__melosLastAfmtCheck > intervalMs) {
                                 window.__melosLastAfmtCheck = now;
                                 try {
                                     if (p.getStatsForNerds) {
@@ -388,13 +389,19 @@ public sealed partial class PremiumAudioWindow : Window
     public Task PauseAsync() =>
         ExecJsAsync("(() => { const p = document.getElementById('movie_player'); if (p && p.pauseVideo) p.pauseVideo(); const v = document.querySelector('video'); if (v) v.pause(); })()");
 
-    public Task ResumeAsync() =>
-        ExecJsAsync("(() => { const p = document.getElementById('movie_player'); if (p && p.playVideo) p.playVideo(); const v = document.querySelector('video'); if (v) v.play().catch(()=>{}); })()");
+    public Task ResumeAsync()
+    {
+        var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
+        var m = _muted ? "true" : "false";
+        return ExecJsAsync($"(() => {{ window.__melosEndedSent = false; window.__melosApplyVol && window.__melosApplyVol({v}, {m}); const p = document.getElementById('movie_player'); if (p && p.playVideo) p.playVideo(); const v = document.querySelector('video'); if (v) v.play().catch(()=>{{}}); }})()");
+    }
 
     public Task SeekAsync(double secs)
     {
         var s = secs.ToString("0.00", CultureInfo.InvariantCulture);
-        return ExecJsAsync($"(() => {{ window.__melosEndedSent = false; const p = document.getElementById('movie_player'); if (p && p.seekTo) p.seekTo({s}, true); else {{ const v = document.querySelector('video'); if (v) v.currentTime = {s}; }} }})()");
+        var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
+        var m = _muted ? "true" : "false";
+        return ExecJsAsync($"(() => {{ window.__melosEndedSent = false; window.__melosApplyVol && window.__melosApplyVol({v}, {m}); const p = document.getElementById('movie_player'); if (p && p.seekTo) p.seekTo({s}, true); else {{ const v = document.querySelector('video'); if (v) v.currentTime = {s}; }} }})()");
     }
 
     public Task ApplyVolumeAsync(double volume, bool muted)

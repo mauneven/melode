@@ -25,9 +25,14 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Top-Left: Compact Back Button (Row 0 Left) + Player | Lyrics | Queue (Row 0 normally, Row 1 in Compact Expanded Player!) -->
-            <Grid x:Name="SidebarTopBarGrid" Grid.Row="0" VerticalAlignment="Center">
+            <!-- Top-Left: Compact Back Button + Drag Region + Player | Lyrics | Queue -->
+            <Grid x:Name="SidebarTopBarGrid" Grid.Row="0" VerticalAlignment="Stretch">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
                 <Button x:Name="CompactClosePlayerButton"
+                        Grid.Column="0"
                         Visibility="Collapsed"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Center"
@@ -37,6 +42,10 @@
                         Click="CompactClosePlayerButton_Click">
                     <FontIcon Glyph="&#xE72B;" FontSize="14" />
                 </Button>
+                <Grid x:Name="SidebarTitleBarDragRegion"
+                      Grid.Column="1"
+                      Margin="8,0,136,0"
+                      Background="Transparent" />
             </Grid>
 
             <SelectorBar x:Name="PlayerModeBar"

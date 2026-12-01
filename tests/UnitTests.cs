@@ -14,7 +14,7 @@ public class LocalizationTests
         "liked_songs", "play_all", "shuffle_play", "settings_language", "settings_quality",
         "q_max", "q_high", "q_normal", "q_low", "ctx_play_now", "ctx_play_next",
         "ctx_add_queue", "ctx_add_playlist", "ctx_remove_playlist", "ctx_remove_queue",
-        "new_playlist", "edit_playlist", "delete_playlist"
+        "new_playlist", "edit_playlist", "delete_playlist", "removed_from_playlist"
     ];
 
     [Theory]

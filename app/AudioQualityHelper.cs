@@ -58,8 +58,19 @@ public static class AudioQualityHelper
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Melos");
             Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "playback.log");
+
+            // Keep playback.log bounded (rotate at 256 KB -> retain newest ~64 KB)
+            var fi = new FileInfo(path);
+            if (fi.Exists && fi.Length > 262_144)
+            {
+                var all = File.ReadAllText(path);
+                int keep = Math.Min(all.Length, 65_536);
+                File.WriteAllText(path, all[^keep..]);
+            }
+
             var line = $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}";
-            File.AppendAllText(Path.Combine(dir, "playback.log"), line);
+            File.AppendAllText(path, line);
         }
         catch { }
     }

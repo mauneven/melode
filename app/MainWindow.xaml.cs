@@ -52,13 +52,18 @@ public sealed partial class MainWindow : Window
 
     // Dedicated off-screen Premium 256 kbps audio window (push model — zero UI-thread IPC polling!)
     private PremiumAudioWindow? _premiumWindow;
+    private SignInWindow? _signInWindow;
     private bool _usePremiumWebAudio;
+    private bool _premiumEverPlayed;
     private bool _premiumEndedHandled;
     private string? _premiumActiveVideoId;
     private string _lastLoggedAfmt = string.Empty;
     private double _premiumLastPos;
     private long _premiumLastTick;
     private long _playGeneration;
+    private long _pageNavigationGen;
+    private long _toastGen;
+    private bool _dialogOpen;
 
     // Instant live search debounce
     private CancellationTokenSource? _suggestCts;
@@ -98,11 +103,14 @@ public sealed partial class MainWindow : Window
         TextBlock TitleText,
         TranslateTransform Transform);
 
-    private sealed record LyricRowVisual(
-        Button Button,
-        Border AccentBar,
-        TextBlock Text,
-        ScaleTransform Scale);
+    private sealed class LyricRowVisual
+    {
+        public required Button Button { get; init; }
+        public required Border AccentBar { get; init; }
+        public required TextBlock Text { get; init; }
+        public required ScaleTransform Scale { get; init; }
+        public Storyboard? ActiveStoryboard { get; set; }
+    }
 
     // Native Windows 11 SMTC + Deterministic Win32 Mouse-Wheel Router
     private SystemMediaTransportControls? _smtc;
@@ -198,6 +206,7 @@ public sealed partial class MainWindow : Window
 
     private void ApplyResponsiveLayout(double width)
     {
+        bool wasCompact = _isCompactMode;
         if (width < 760)
         {
             _isCompactMode = true;
@@ -213,9 +222,10 @@ public sealed partial class MainWindow : Window
                 CompactClosePlayerButton.Visibility = Visibility.Visible;
                 CompactPlayerBar.Visibility = Visibility.Collapsed;
                 LeftSidebarGrid.Padding = new Thickness(14, 0, 14, 12);
-                // Put PlayerModeBar on Row 1 cleanly below the Windows titlebar caption controls!
+                // Put PlayerModeBar on Row 1 cleanly below the Windows titlebar caption controls & keep window draggable!
                 Grid.SetRow(PlayerModeBar, 1);
                 PlayerModeBar.Margin = new Thickness(0, 0, 0, 6);
+                SetTitleBar(SidebarTitleBarDragRegion);
                 UpdateResponsiveCoverSize(Math.Clamp(width, 320, 420));
             }
             else
@@ -228,6 +238,7 @@ public sealed partial class MainWindow : Window
                 CompactPlayerBar.Visibility = Visibility.Visible;
                 Grid.SetRow(PlayerModeBar, 0);
                 PlayerModeBar.Margin = new Thickness(0);
+                SetTitleBar(TitleBarDragRegion);
             }
 
             MainContentBorder.CornerRadius = new CornerRadius(0);
@@ -253,6 +264,7 @@ public sealed partial class MainWindow : Window
             LeftSidebarGrid.Padding = new Thickness(12, 0, 6, 12);
             Grid.SetRow(PlayerModeBar, 0);
             PlayerModeBar.Margin = new Thickness(0);
+            SetTitleBar(TitleBarDragRegion);
 
             // Minimum 328px guarantees "Reproductor | Letras | Cola" NEVER clips!
             double sideW = Math.Clamp(width * 0.36, 328.0, 356.0);
@@ -286,6 +298,7 @@ public sealed partial class MainWindow : Window
             LeftSidebarGrid.Padding = new Thickness(14, 0, 8, 12);
             Grid.SetRow(PlayerModeBar, 0);
             PlayerModeBar.Margin = new Thickness(0);
+            SetTitleBar(TitleBarDragRegion);
 
             double maxSide = Math.Min(580.0, width * 0.42);
             double savedW = Math.Clamp(_settings.SidebarWidth > 100 ? _settings.SidebarWidth : 392.0, 328.0, maxSide);
@@ -310,6 +323,12 @@ public sealed partial class MainWindow : Window
             Grid.SetRow(MainNavBar, 0);
             MainNavBar.HorizontalAlignment = HorizontalAlignment.Right;
             MainNavBar.Margin = new Thickness(0);
+        }
+
+        // Re-layout Settings cards cleanly when crossing Compact <-> Medium/Wide breakpoint
+        if (wasCompact != _isCompactMode && _activePage == "settings")
+        {
+            OpenSettingsPage();
         }
     }
 
@@ -654,6 +673,7 @@ public sealed partial class MainWindow : Window
         }
 
         var mappedStatus = st.Ended ? "paused" : st.Status;
+        if (mappedStatus == "playing") _premiumEverPlayed = true;
         if (mappedStatus != _playbackStatus)
         {
             _playbackStatus = mappedStatus;
@@ -883,7 +903,18 @@ public sealed partial class MainWindow : Window
 
     private void OpenAutomaticSignIn()
     {
+        if (_signInWindow is not null)
+        {
+            try { _signInWindow.Activate(); return; }
+            catch { _signInWindow = null; }
+        }
+
         var signInWin = new SignInWindow();
+        _signInWindow = signInWin;
+        signInWin.Closed += (_, _) =>
+        {
+            if (_signInWindow == signInWin) _signInWindow = null;
+        };
         signInWin.CookiesCaptured += async cookieHeader =>
         {
             DispatcherQueue.TryEnqueue(() => AccountLabel.Text = L10n.Get("verifying"));
@@ -1003,20 +1034,20 @@ public sealed partial class MainWindow : Window
         switch (_previousPage)
         {
             case "explore":
-                MainNavBar.SelectedItem = NavExploreItem;
-                _ = LoadExploreAsync();
+                if (MainNavBar.SelectedItem == NavExploreItem) _ = LoadExploreAsync();
+                else MainNavBar.SelectedItem = NavExploreItem;
                 break;
             case "library":
-                MainNavBar.SelectedItem = NavLibraryItem;
-                _ = LoadLibraryAsync();
+                if (MainNavBar.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync();
+                else MainNavBar.SelectedItem = NavLibraryItem;
                 break;
             case "search" when !string.IsNullOrWhiteSpace(_currentSearchQuery):
                 _previousPage = "home";
                 _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter);
                 break;
             default:
-                MainNavBar.SelectedItem = NavHomeItem;
-                _ = LoadHomeAsync();
+                if (MainNavBar.SelectedItem == NavHomeItem) _ = LoadHomeAsync();
+                else MainNavBar.SelectedItem = NavHomeItem;
                 break;
         }
     }
@@ -1069,6 +1100,7 @@ public sealed partial class MainWindow : Window
     // ==================== PAGES ====================
     private async Task LoadHomeAsync()
     {
+        long navGen = ++_pageNavigationGen;
         _activePage = "home";
         PageHeaderTitle.Text = L10n.Get("home");
         BackButton.Visibility = Visibility.Collapsed;
@@ -1079,22 +1111,23 @@ public sealed partial class MainWindow : Window
 
         if (_homeCache is not null)
         {
+            SetLoadingState(false);
             RenderShelves(_homeCache);
             return;
         }
 
         SetLoadingState(true);
         var (shelves, err) = await CoreBridge.GetHomeAsync();
+        if (shelves is not null) _homeCache = shelves;
+        if (navGen != _pageNavigationGen) return;
+
         SetLoadingState(false, err);
-        if (shelves is not null)
-        {
-            _homeCache = shelves;
-            if (_activePage == "home") RenderShelves(shelves);
-        }
+        if (shelves is not null) RenderShelves(shelves);
     }
 
     private async Task LoadExploreAsync()
     {
+        long navGen = ++_pageNavigationGen;
         _activePage = "explore";
         PageHeaderTitle.Text = L10n.Get("explore");
         BackButton.Visibility = Visibility.Collapsed;
@@ -1105,22 +1138,23 @@ public sealed partial class MainWindow : Window
 
         if (_exploreCache is not null)
         {
+            SetLoadingState(false);
             RenderExplore(_exploreCache);
             return;
         }
 
         SetLoadingState(true);
         var (data, err) = await CoreBridge.GetExploreAsync();
+        if (data is not null) _exploreCache = data;
+        if (navGen != _pageNavigationGen) return;
+
         SetLoadingState(false, err);
-        if (data is not null)
-        {
-            _exploreCache = data;
-            if (_activePage == "explore") RenderExplore(data);
-        }
+        if (data is not null) RenderExplore(data);
     }
 
     private async Task LoadLibraryAsync()
     {
+        long navGen = ++_pageNavigationGen;
         _activePage = "library";
         PageHeaderTitle.Text = L10n.Get("library");
         BackButton.Visibility = Visibility.Collapsed;
@@ -1130,6 +1164,7 @@ public sealed partial class MainWindow : Window
 
         if (!_account.SignedIn)
         {
+            SetLoadingState(false);
             LibrarySubBar.Visibility = Visibility.Collapsed;
             var card = new Border
             {
@@ -1171,18 +1206,18 @@ public sealed partial class MainWindow : Window
 
         if (_libraryCache is not null)
         {
+            SetLoadingState(false);
             RenderLibraryTab(_libraryCache);
             return;
         }
 
         SetLoadingState(true);
         var (lib, err) = await CoreBridge.GetLibraryAsync();
+        if (lib is not null) _libraryCache = lib;
+        if (navGen != _pageNavigationGen) return;
+
         SetLoadingState(false, err);
-        if (lib is not null)
-        {
-            _libraryCache = lib;
-            if (_activePage == "library") RenderLibraryTab(lib);
-        }
+        if (lib is not null) RenderLibraryTab(lib);
     }
 
     private void RenderLibraryTab(LibraryDataDto lib)
@@ -1251,6 +1286,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenCollectionAsync(string browseId, string fallbackTitle)
     {
+        long navGen = ++_pageNavigationGen;
         if (_activePage is "home" or "explore" or "library" or "search")
             _previousPage = _activePage;
 
@@ -1267,9 +1303,10 @@ public sealed partial class MainWindow : Window
 
         SetLoadingState(true);
         var (detail, err) = await CoreBridge.GetCollectionAsync(browseId);
+        if (navGen != _pageNavigationGen) return;
         SetLoadingState(false, err);
 
-        if (detail is null || _activePage != "collection") return;
+        if (detail is null) return;
         _activeCollection = detail;
         PageHeaderTitle.Text = detail.Title;
 
@@ -1418,6 +1455,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ExecuteSearchAsync(string query, string filter)
     {
+        long navGen = ++_pageNavigationGen;
         if (_activePage is "home" or "explore" or "library")
             _previousPage = _activePage;
 
@@ -1432,9 +1470,10 @@ public sealed partial class MainWindow : Window
 
         SetLoadingState(true);
         var (tracks, err) = await CoreBridge.SearchAsync(query, filter);
+        if (navGen != _pageNavigationGen) return;
         SetLoadingState(false, err);
 
-        if (tracks is not null && _activePage == "search")
+        if (tracks is not null)
         {
             if (tracks.Count == 0) RenderEmptyMessage(L10n.Get("no_results"));
             else RenderTrackListSection(null, tracks);
@@ -1443,6 +1482,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenMoodAsync(MoodChipDto mood)
     {
+        long navGen = ++_pageNavigationGen;
         _previousPage = "explore";
         _activePage = "collection";
         MainNavBar.SelectedItem = null;
@@ -1457,8 +1497,9 @@ public sealed partial class MainWindow : Window
         var (shelves, err) = !string.IsNullOrEmpty(mood.BrowseId)
             ? await CoreBridge.BrowseAsync(mood.BrowseId, mood.Params)
             : (null, null);
+        if (navGen != _pageNavigationGen) return;
 
-        if (shelves is not null && shelves.Count > 0 && _activePage == "collection")
+        if (shelves is not null && shelves.Count > 0)
         {
             SetLoadingState(false);
             RenderShelves(shelves);
@@ -1466,14 +1507,16 @@ public sealed partial class MainWindow : Window
         }
 
         var (tracks, searchErr) = await CoreBridge.SearchAsync($"{mood.Title} music", "songs");
+        if (navGen != _pageNavigationGen) return;
         SetLoadingState(false, searchErr ?? err);
-        if (tracks is not null && _activePage == "collection")
+        if (tracks is not null)
             RenderTrackListSection(mood.Title, tracks);
     }
 
     // ==================== NATIVE WINDOWS 11 SETTINGS PAGE ====================
     private void OpenSettingsPage()
     {
+        _pageNavigationGen++;
         if (_activePage is "home" or "explore" or "library")
             _previousPage = _activePage;
 
@@ -1484,11 +1527,19 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Visibility.Visible;
         PageHeaderTitle.Text = L10n.Get("settings");
         MainContentStack.Children.Clear();
-        ContentErrorBar.IsOpen = false;
+        SetLoadingState(false);
         ResetMainScroll();
 
+        bool compactSettings = _isCompactMode || _windowWidth < 760;
+
         // 1. Language Card
-        var langCombo = new ComboBox { Width = 230 };
+        var langCombo = new ComboBox
+        {
+            MinWidth = 180,
+            MaxWidth = 280,
+            HorizontalAlignment = compactSettings ? HorizontalAlignment.Stretch : HorizontalAlignment.Right
+        };
+        if (!compactSettings) langCombo.Width = 220;
         langCombo.Items.Add(new ComboBoxItem { Content = "Español", Tag = "es" });
         langCombo.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
         langCombo.Items.Add(new ComboBoxItem { Content = "Português", Tag = "pt" });
@@ -1510,10 +1561,17 @@ public sealed partial class MainWindow : Window
             "\uE774",
             L10n.Get("settings_language"),
             L10n.Get("settings_language_desc"),
-            langCombo));
+            langCombo,
+            compactSettings));
 
         // 2. Audio Quality Card
-        var qualityCombo = new ComboBox { Width = 290 };
+        var qualityCombo = new ComboBox
+        {
+            MinWidth = 180,
+            MaxWidth = 320,
+            HorizontalAlignment = compactSettings ? HorizontalAlignment.Stretch : HorizontalAlignment.Right
+        };
+        if (!compactSettings) qualityCombo.Width = 260;
         qualityCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("q_max"), Tag = "max" });
         qualityCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("q_high"), Tag = "high" });
         qualityCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("q_normal"), Tag = "normal" });
@@ -1536,7 +1594,8 @@ public sealed partial class MainWindow : Window
             "\uE7F6",
             L10n.Get("settings_quality"),
             L10n.Get("settings_quality_desc"),
-            qualityCombo));
+            qualityCombo,
+            compactSettings));
 
         // 3. Account Card
         FrameworkElement accountControl;
@@ -1574,16 +1633,12 @@ public sealed partial class MainWindow : Window
             "\uE77B",
             L10n.Get("settings_account"),
             accountDesc,
-            accountControl));
+            accountControl,
+            compactSettings));
     }
 
-    private Border BuildSettingsCard(string glyph, string title, string description, FrameworkElement control)
+    private Border BuildSettingsCard(string glyph, string title, string description, FrameworkElement control, bool stacked = false)
     {
-        var grid = new Grid { ColumnSpacing = 16 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
         var icon = new FontIcon { Glyph = glyph, FontSize = 20, VerticalAlignment = VerticalAlignment.Center };
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         texts.Children.Add(new TextBlock
@@ -1598,14 +1653,40 @@ public sealed partial class MainWindow : Window
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
             TextWrapping = TextWrapping.Wrap
         });
-        control.VerticalAlignment = VerticalAlignment.Center;
 
-        Grid.SetColumn(icon, 0);
-        Grid.SetColumn(texts, 1);
-        Grid.SetColumn(control, 2);
-        grid.Children.Add(icon);
-        grid.Children.Add(texts);
-        grid.Children.Add(control);
+        UIElement body;
+        if (stacked)
+        {
+            var headerGrid = new Grid { ColumnSpacing = 12 };
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(icon, 0);
+            Grid.SetColumn(texts, 1);
+            headerGrid.Children.Add(icon);
+            headerGrid.Children.Add(texts);
+
+            control.HorizontalAlignment = HorizontalAlignment.Left;
+            var outer = new StackPanel { Spacing = 10 };
+            outer.Children.Add(headerGrid);
+            outer.Children.Add(control);
+            body = outer;
+        }
+        else
+        {
+            var grid = new Grid { ColumnSpacing = 16 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            control.VerticalAlignment = VerticalAlignment.Center;
+
+            Grid.SetColumn(icon, 0);
+            Grid.SetColumn(texts, 1);
+            Grid.SetColumn(control, 2);
+            grid.Children.Add(icon);
+            grid.Children.Add(texts);
+            grid.Children.Add(control);
+            body = grid;
+        }
 
         return new Border
         {
@@ -1613,8 +1694,8 @@ public sealed partial class MainWindow : Window
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(18, 16, 18, 16),
-            Child = grid
+            Padding = new Thickness(16, 14, 16, 14),
+            Child = body
         };
     }
 
@@ -2180,9 +2261,9 @@ public sealed partial class MainWindow : Window
                     break;
                 }
             }
-            if (idx >= 0) _queueIndex = idx;
+            _queueIndex = idx;
         }
-        else if (_queue.Count == 0)
+        else
         {
             _queueIndex = -1;
         }
@@ -2485,127 +2566,150 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowCreatePlaylistDialogAsync(TrackDto? initialTrack)
     {
-        var nameBox = new TextBox { PlaceholderText = L10n.Get("playlist_name") };
-        var descBox = new TextBox { PlaceholderText = L10n.Get("playlist_desc"), AcceptsReturn = true, Height = 72 };
-        var privacyCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_private"), Tag = "PRIVATE" });
-        privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_unlisted"), Tag = "UNLISTED" });
-        privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_public"), Tag = "PUBLIC" });
-        privacyCombo.SelectedIndex = 0;
-
-        var panel = new StackPanel { Spacing = 12, Width = 380 };
-        panel.Children.Add(nameBox);
-        panel.Children.Add(descBox);
-        panel.Children.Add(new TextBlock { Text = L10n.Get("playlist_privacy"), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
-        panel.Children.Add(privacyCombo);
-
-        var dialog = new ContentDialog
+        if (_dialogOpen) return;
+        _dialogOpen = true;
+        try
         {
-            Title = L10n.Get("new_playlist"),
-            Content = panel,
-            PrimaryButtonText = L10n.Get("create"),
-            CloseButtonText = L10n.Get("cancel"),
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
+            var nameBox = new TextBox { PlaceholderText = L10n.Get("playlist_name") };
+            var descBox = new TextBox { PlaceholderText = L10n.Get("playlist_desc"), AcceptsReturn = true, Height = 72 };
+            var privacyCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+            privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_private"), Tag = "PRIVATE" });
+            privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_unlisted"), Tag = "UNLISTED" });
+            privacyCombo.Items.Add(new ComboBoxItem { Content = L10n.Get("privacy_public"), Tag = "PUBLIC" });
+            privacyCombo.SelectedIndex = 0;
 
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
+            var panel = new StackPanel { Spacing = 12, MinWidth = 260, MaxWidth = 380 };
+            panel.Children.Add(nameBox);
+            panel.Children.Add(descBox);
+            panel.Children.Add(new TextBlock { Text = L10n.Get("playlist_privacy"), Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"] });
+            panel.Children.Add(privacyCombo);
 
-        var title = nameBox.Text.Trim();
-        if (string.IsNullOrEmpty(title)) return;
-        var privacy = (privacyCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "PRIVATE";
+            var dialog = new ContentDialog
+            {
+                Title = L10n.Get("new_playlist"),
+                Content = panel,
+                PrimaryButtonText = L10n.Get("create"),
+                CloseButtonText = L10n.Get("cancel"),
+                IsPrimaryButtonEnabled = false,
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot
+            };
+            nameBox.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(nameBox.Text);
 
-        var (pid, err) = await CoreBridge.CreatePlaylistAsync(title, descBox.Text.Trim(), privacy);
-        if (!string.IsNullOrEmpty(pid))
-        {
-            if (initialTrack is not null)
-                await CoreBridge.AddToPlaylistAsync(pid, initialTrack.VideoId);
-            _libraryCache = null;
-            ShowToast($"{L10n.Get("playlist_created")}: {title}");
-            if (_activePage == "library") _ = LoadLibraryAsync();
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary) return;
+
+            var title = nameBox.Text.Trim();
+            if (string.IsNullOrEmpty(title)) return;
+            var privacy = (privacyCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "PRIVATE";
+
+            var (pid, err) = await CoreBridge.CreatePlaylistAsync(title, descBox.Text.Trim(), privacy);
+            if (!string.IsNullOrEmpty(pid))
+            {
+                if (initialTrack is not null)
+                    await CoreBridge.AddToPlaylistAsync(pid, initialTrack.VideoId);
+                _libraryCache = null;
+                ShowToast($"{L10n.Get("playlist_created")}: {title}");
+                if (_activePage == "library") _ = LoadLibraryAsync();
+            }
+            else if (!string.IsNullOrEmpty(err))
+            {
+                ShowErrorToast(err);
+            }
         }
-        else if (!string.IsNullOrEmpty(err))
-        {
-            ShowErrorToast(err);
-        }
+        finally { _dialogOpen = false; }
     }
 
     private async Task ShowEditPlaylistDialogAsync(CollectionDetailDto detail)
     {
-        var nameBox = new TextBox { Text = detail.Title, PlaceholderText = L10n.Get("playlist_name") };
-        var descBox = new TextBox { PlaceholderText = L10n.Get("playlist_desc"), AcceptsReturn = true, Height = 72 };
-
-        var panel = new StackPanel { Spacing = 12, Width = 380 };
-        panel.Children.Add(nameBox);
-        panel.Children.Add(descBox);
-
-        var dialog = new ContentDialog
+        if (_dialogOpen) return;
+        _dialogOpen = true;
+        try
         {
-            Title = L10n.Get("edit_playlist"),
-            Content = panel,
-            PrimaryButtonText = L10n.Get("save"),
-            CloseButtonText = L10n.Get("cancel"),
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot
-        };
+            var nameBox = new TextBox { Text = detail.Title, PlaceholderText = L10n.Get("playlist_name") };
+            var descBox = new TextBox { PlaceholderText = L10n.Get("playlist_desc"), AcceptsReturn = true, Height = 72 };
 
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
+            var panel = new StackPanel { Spacing = 12, MinWidth = 260, MaxWidth = 380 };
+            panel.Children.Add(nameBox);
+            panel.Children.Add(descBox);
 
-        var newTitle = nameBox.Text.Trim();
-        if (string.IsNullOrEmpty(newTitle)) return;
+            var dialog = new ContentDialog
+            {
+                Title = L10n.Get("edit_playlist"),
+                Content = panel,
+                PrimaryButtonText = L10n.Get("save"),
+                CloseButtonText = L10n.Get("cancel"),
+                IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(detail.Title),
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot
+            };
+            nameBox.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(nameBox.Text);
 
-        var (ok, err) = await CoreBridge.EditPlaylistAsync(detail.PlaylistId, newTitle, descBox.Text.Trim());
-        if (ok)
-        {
-            _libraryCache = null;
-            ShowToast(L10n.Get("playlist_updated"));
-            if (!string.IsNullOrEmpty(_activeCollectionBrowseId))
-                _ = OpenCollectionAsync(_activeCollectionBrowseId, newTitle);
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary) return;
+
+            var newTitle = nameBox.Text.Trim();
+            if (string.IsNullOrEmpty(newTitle)) return;
+
+            var (ok, err) = await CoreBridge.EditPlaylistAsync(detail.PlaylistId, newTitle, descBox.Text.Trim());
+            if (ok)
+            {
+                _libraryCache = null;
+                ShowToast(L10n.Get("playlist_updated"));
+                if (!string.IsNullOrEmpty(_activeCollectionBrowseId))
+                    _ = OpenCollectionAsync(_activeCollectionBrowseId, newTitle);
+            }
+            else if (!string.IsNullOrEmpty(err))
+            {
+                ShowErrorToast(err);
+            }
         }
-        else if (!string.IsNullOrEmpty(err))
-        {
-            ShowErrorToast(err);
-        }
+        finally { _dialogOpen = false; }
     }
 
     private async Task ShowDeletePlaylistDialogAsync(CollectionDetailDto detail)
     {
-        var dialog = new ContentDialog
+        if (_dialogOpen) return;
+        _dialogOpen = true;
+        try
         {
-            Title = $"{L10n.Get("delete_playlist")}: {detail.Title}",
-            Content = L10n.Get("confirm_delete_playlist"),
-            PrimaryButtonText = L10n.Get("delete"),
-            CloseButtonText = L10n.Get("cancel"),
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = Content.XamlRoot
-        };
+            var dialog = new ContentDialog
+            {
+                Title = $"{L10n.Get("delete_playlist")}: {detail.Title}",
+                Content = L10n.Get("confirm_delete_playlist"),
+                PrimaryButtonText = L10n.Get("delete"),
+                CloseButtonText = L10n.Get("cancel"),
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot
+            };
 
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return;
+            var result = await dialog.ShowAsync();
+            if (result != ContentDialogResult.Primary) return;
 
-        var (ok, err) = await CoreBridge.DeletePlaylistAsync(detail.PlaylistId);
-        if (ok)
-        {
-            _libraryCache = null;
-            MainNavBar.SelectedItem = NavLibraryItem;
-            _ = LoadLibraryAsync();
+            var (ok, err) = await CoreBridge.DeletePlaylistAsync(detail.PlaylistId);
+            if (ok)
+            {
+                _libraryCache = null;
+                if (MainNavBar.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync();
+                else MainNavBar.SelectedItem = NavLibraryItem;
+            }
+            else if (!string.IsNullOrEmpty(err))
+            {
+                ShowErrorToast(err);
+            }
         }
-        else if (!string.IsNullOrEmpty(err))
-        {
-            ShowErrorToast(err);
-        }
+        finally { _dialogOpen = false; }
     }
 
     private async void ShowToast(string message)
     {
+        long gen = ++_toastGen;
         ToastInfoBar.Severity = InfoBarSeverity.Success;
         ToastInfoBar.Title = "";
         ToastInfoBar.Message = message;
         ToastInfoBar.IsOpen = true;
         await Task.Delay(2600);
-        if (ToastInfoBar.Message == message) ToastInfoBar.IsOpen = false;
+        if (gen == _toastGen) ToastInfoBar.IsOpen = false;
     }
 
     private void ShowErrorToast(string message)
@@ -2745,7 +2849,7 @@ public sealed partial class MainWindow : Window
         PlaybackErrorBar.IsOpen = false;
         UpdateSmtcMetadata(track);
 
-        var lyricsTask = LoadLyricsForTrackAsync(track);
+        var lyricsTask = LoadLyricsForTrackAsync(track, playGen);
         Task<List<TrackDto>>? upNextTask = resetQueue ? CoreBridge.GetUpNextAsync(track.VideoId) : null;
 
         // Route playback: Signed-in + Maximum quality -> Dedicated off-screen 480x360 PremiumAudioWindow (movie_player 256 kbps)!
@@ -2754,6 +2858,7 @@ public sealed partial class MainWindow : Window
         {
             CoreBridge.Stop();
             _usePremiumWebAudio = true;
+            _premiumEverPlayed = false;
             _premiumEndedHandled = false;
             _premiumActiveVideoId = track.VideoId;
             _premiumLastPos = 0;
@@ -2771,7 +2876,7 @@ public sealed partial class MainWindow : Window
                 await host.PlayVideoAsync(track.VideoId, _volume, _isMuted);
                 if (playGen != _playGeneration) return;
 
-                // Generous 10s watchdog; falls back seamlessly to native Rust WASAPI if stalled
+                // Watchdog ONLY triggers if track NEVER started playing (status still "loading") — NEVER interrupts user pause!
                 var watchVid = track.VideoId;
                 var watchDur = track.DurationSecs;
                 _ = Task.Run(async () =>
@@ -2779,9 +2884,13 @@ public sealed partial class MainWindow : Window
                     await Task.Delay(10000);
                     DispatcherQueue.TryEnqueue(async () =>
                     {
-                        if (playGen == _playGeneration && _usePremiumWebAudio && _currentTrack?.VideoId == watchVid && _playbackStatus != "playing")
+                        if (playGen == _playGeneration
+                            && _usePremiumWebAudio
+                            && !_premiumEverPlayed
+                            && _playbackStatus == "loading"
+                            && _currentTrack?.VideoId == watchVid)
                         {
-                            AudioQualityHelper.LogDiagnostic($"Watchdog triggered after 10s for {watchVid} (status={_playbackStatus}) -> falling back to Rust WASAPI");
+                            AudioQualityHelper.LogDiagnostic($"Watchdog triggered after 10s for {watchVid} (stuck loading) -> falling back to Rust WASAPI");
                             _usePremiumWebAudio = false;
                             await StopPremiumWebAudioAsync();
                             if (playGen != _playGeneration) return;
@@ -2825,7 +2934,7 @@ public sealed partial class MainWindow : Window
         if (upNextTask is not null)
         {
             var upNext = await upNextTask;
-            if (_currentTrack?.VideoId == track.VideoId && upNext.Count > 0)
+            if (playGen == _playGeneration && _currentTrack?.VideoId == track.VideoId && upNext.Count > 0)
             {
                 foreach (var item in upNext)
                 {
@@ -2837,7 +2946,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task LoadLyricsForTrackAsync(TrackDto track)
+    private async Task LoadLyricsForTrackAsync(TrackDto track, long playGen)
     {
         _syncedLines.Clear();
         _lyricControls.Clear();
@@ -2849,7 +2958,7 @@ public sealed partial class MainWindow : Window
         LyricsProgressRing.Visibility = Visibility.Visible;
 
         var payload = await CoreBridge.GetLyricsAsync(track.VideoId, track.Title, track.Artist, track.DurationSecs);
-        if (_currentTrack?.VideoId != track.VideoId) return;
+        if (playGen != _playGeneration || _currentTrack?.VideoId != track.VideoId) return;
 
         LyricsProgressRing.IsActive = false;
         LyricsProgressRing.Visibility = Visibility.Collapsed;
@@ -2959,12 +3068,13 @@ public sealed partial class MainWindow : Window
             };
 
             LyricsLinesPanel.Children.Add(btn);
-            _lyricControls.Add(new LyricRowVisual(btn, accentBar, txt, scale));
+            _lyricControls.Add(new LyricRowVisual { Button = btn, AccentBar = accentBar, Text = txt, Scale = scale });
         }
     }
 
-    private void AnimateLyricRow(LyricRowVisual row, double targetOpacity, double targetScale, double targetBarOpacity)
+    private static void AnimateLyricRow(LyricRowVisual row, double targetOpacity, double targetScale, double targetBarOpacity)
     {
+        row.ActiveStoryboard?.Stop();
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var sb = new Storyboard();
 
@@ -2973,7 +3083,7 @@ public sealed partial class MainWindow : Window
             var anim = new DoubleAnimation
             {
                 To = to,
-                Duration = new Duration(TimeSpan.FromMilliseconds(340)),
+                Duration = new Duration(TimeSpan.FromMilliseconds(320)),
                 EasingFunction = ease
             };
             Storyboard.SetTarget(anim, target);
@@ -2985,6 +3095,7 @@ public sealed partial class MainWindow : Window
         Add(row.Scale, "ScaleX", targetScale);
         Add(row.Scale, "ScaleY", targetScale);
         Add(row.AccentBar, "Opacity", targetBarOpacity);
+        row.ActiveStoryboard = sb;
         sb.Begin();
     }
 
@@ -3193,7 +3304,13 @@ public sealed partial class MainWindow : Window
     private void MuteButton_Click(object sender, RoutedEventArgs e)
     {
         _isMuted = !_isMuted;
+        if (!_isMuted && _volume <= 0.5)
+        {
+            _volume = 50;
+            VolumeSlider.Value = 50;
+        }
         VolumeIcon.Glyph = _isMuted ? "\uE74F" : "\uE767";
+        VolumePercentText.Text = _isMuted ? "0%" : $"{(int)Math.Round(_volume)}%";
         CoreBridge.SetVolume(_isMuted ? 0f : (float)(_volume / 100.0));
         _ = SyncPremiumAudioVolumeAsync();
     }

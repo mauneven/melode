@@ -113,6 +113,20 @@ fn to_c_json<T: Serialize>(res: Result<T, String>) -> *mut c_char {
         .into_raw()
 }
 
+/// Guards all FFI entry points so a Rust panic can NEVER unwind across `extern "C"` (UB).
+fn ffi_guard<T: Serialize, F: FnOnce() -> Result<T, String> + std::panic::UnwindSafe>(
+    f: F,
+) -> *mut c_char {
+    match std::panic::catch_unwind(f) {
+        Ok(res) => to_c_json(res),
+        Err(_) => to_c_json::<T>(Err("Error interno inesperado en el motor de audio".into())),
+    }
+}
+
+fn ffi_guard_void<F: FnOnce() + std::panic::UnwindSafe>(f: F) {
+    let _ = std::panic::catch_unwind(f);
+}
+
 unsafe fn from_c_str(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -122,7 +136,9 @@ unsafe fn from_c_str(ptr: *const c_char) -> String {
 
 #[no_mangle]
 pub extern "C" fn melos_init() {
-    let _ = ctx();
+    ffi_guard_void(|| {
+        let _ = ctx();
+    });
 }
 
 #[no_mangle]
@@ -134,22 +150,22 @@ pub unsafe extern "C" fn melos_free_string(ptr: *mut c_char) {
 
 #[no_mangle]
 pub extern "C" fn melos_get_settings() -> *mut c_char {
-    to_c_json(Ok(current_settings()))
+    ffi_guard(|| Ok(current_settings()))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_set_settings(json_ptr: *const c_char) -> *mut c_char {
     let raw = from_c_str(json_ptr);
-    match serde_json::from_str::<AppSettings>(&raw) {
+    ffi_guard(move || match serde_json::from_str::<AppSettings>(&raw) {
         Ok(s) => {
             save_settings(&s);
             if let Ok(mut guard) = ctx().settings.lock() {
                 *guard = s.clone();
             }
-            to_c_json(Ok(s))
+            Ok(s)
         }
-        Err(e) => to_c_json::<AppSettings>(Err(format!("Configuración inválida: {e}"))),
-    }
+        Err(e) => Err(format!("Configuración inválida: {e}")),
+    })
 }
 
 #[no_mangle]
@@ -159,39 +175,38 @@ pub unsafe extern "C" fn melos_search(
 ) -> *mut c_char {
     let q = from_c_str(query);
     let f = SearchFilter::from_str(&from_c_str(filter));
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::search(
-        &c.client,
-        &q,
-        f,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res)
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::search(
+            &c.client,
+            &q,
+            f,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn melos_get_home() -> *mut c_char {
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c
-        .rt
-        .block_on(innertube::get_home(&c.client, &settings.language, sess.as_ref()));
-    to_c_json(res)
+    ffi_guard(|| {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_home(&c.client, &settings.language, sess.as_ref()))
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn melos_get_explore() -> *mut c_char {
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c
-        .rt
-        .block_on(innertube::get_explore(&c.client, &settings.language, sess.as_ref()));
-    to_c_json(res)
+    ffi_guard(|| {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_explore(&c.client, &settings.language, sess.as_ref()))
+    })
 }
 
 #[no_mangle]
@@ -201,44 +216,45 @@ pub unsafe extern "C" fn melos_browse(
 ) -> *mut c_char {
     let bid = from_c_str(browse_id);
     let p = from_c_str(params);
-    let p_opt = if p.is_empty() { None } else { Some(p.as_str()) };
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::browse_shelves(
-        &c.client,
-        &bid,
-        p_opt,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res)
+    ffi_guard(move || {
+        let p_opt = if p.is_empty() { None } else { Some(p.as_str()) };
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::browse_shelves(
+            &c.client,
+            &bid,
+            p_opt,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn melos_get_library() -> *mut c_char {
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c
-        .rt
-        .block_on(innertube::get_library(&c.client, &settings.language, sess.as_ref()));
-    to_c_json(res)
+    ffi_guard(|| {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_library(&c.client, &settings.language, sess.as_ref()))
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut c_char {
     let bid = from_c_str(browse_id);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::get_collection(
-        &c.client,
-        &bid,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res)
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_collection(
+            &c.client,
+            &bid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
 }
 
 #[no_mangle]
@@ -250,18 +266,19 @@ pub unsafe extern "C" fn melos_create_playlist(
     let t = from_c_str(title);
     let d = from_c_str(description);
     let p = from_c_str(privacy);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::create_playlist(
-        &c.client,
-        &t,
-        &d,
-        &p,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res)
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::create_playlist(
+            &c.client,
+            &t,
+            &d,
+            &p,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
 }
 
 #[no_mangle]
@@ -271,17 +288,19 @@ pub unsafe extern "C" fn melos_add_to_playlist(
 ) -> *mut c_char {
     let pid = from_c_str(playlist_id);
     let vid = from_c_str(video_id);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::add_to_playlist(
-        &c.client,
-        &pid,
-        &vid,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res.map(|_| true))
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::add_to_playlist(
+            &c.client,
+            &pid,
+            &vid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
 }
 
 #[no_mangle]
@@ -293,18 +312,20 @@ pub unsafe extern "C" fn melos_remove_from_playlist(
     let pid = from_c_str(playlist_id);
     let vid = from_c_str(video_id);
     let svid = from_c_str(set_video_id);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::remove_from_playlist(
-        &c.client,
-        &pid,
-        &vid,
-        &svid,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res.map(|_| true))
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::remove_from_playlist(
+            &c.client,
+            &pid,
+            &vid,
+            &svid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
 }
 
 #[no_mangle]
@@ -316,86 +337,93 @@ pub unsafe extern "C" fn melos_edit_playlist(
     let pid = from_c_str(playlist_id);
     let t = from_c_str(title);
     let d = from_c_str(description);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::edit_playlist_metadata(
-        &c.client,
-        &pid,
-        &t,
-        &d,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res.map(|_| true))
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::edit_playlist_metadata(
+            &c.client,
+            &pid,
+            &t,
+            &d,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_delete_playlist(playlist_id: *const c_char) -> *mut c_char {
     let pid = from_c_str(playlist_id);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::delete_playlist(
-        &c.client,
-        &pid,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res.map(|_| true))
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::delete_playlist(
+            &c.client,
+            &pid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64) -> *mut c_char {
     let vid = from_c_str(video_id);
-    let c = ctx();
-    let gen = c.audio.begin_loading(duration_hint);
-    let sess = current_session();
-    let settings = current_settings();
+    ffi_guard(move || {
+        let c = ctx();
+        let gen = c.audio.begin_loading(duration_hint);
+        let sess = current_session();
+        let settings = current_settings();
 
-    let cands_res = c.rt.block_on(innertube::get_audio_candidates(
-        &c.client,
-        &vid,
-        &settings.audio_quality,
-        sess.as_ref(),
-    ));
+        let cands_res = c.rt.block_on(innertube::get_audio_candidates(
+            &c.client,
+            &vid,
+            &settings.audio_quality,
+            sess.as_ref(),
+        ));
 
-    match cands_res {
-        Ok(cands) => {
-            let first = &cands[0];
-            let info = AudioStreamInfo {
-                bitrate_kbps: first.bitrate_kbps,
-                itag: first.itag,
-                duration_secs: if first.duration_secs > 0.0 {
-                    first.duration_secs
-                } else {
-                    duration_hint
-                },
-            };
-            c.audio
-                .load_candidates_async(&c.rt, c.client.clone(), cands, gen);
-            to_c_json(Ok(info))
+        match cands_res {
+            Ok(cands) => {
+                let first = &cands[0];
+                let info = AudioStreamInfo {
+                    bitrate_kbps: first.bitrate_kbps,
+                    itag: first.itag,
+                    duration_secs: if first.duration_secs > 0.0 {
+                        first.duration_secs
+                    } else {
+                        duration_hint
+                    },
+                };
+                c.audio
+                    .load_candidates_async(&c.rt, c.client.clone(), cands, gen);
+                Ok(info)
+            }
+            Err(e) => {
+                c.audio.set_error(gen, e.clone());
+                Err(e)
+            }
         }
-        Err(e) => {
-            c.audio.set_error(gen, e.clone());
-            to_c_json::<AudioStreamInfo>(Err(e))
-        }
-    }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_get_up_next(video_id: *const c_char) -> *mut c_char {
     let vid = from_c_str(video_id);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
-    let res = c.rt.block_on(innertube::get_up_next(
-        &c.client,
-        &vid,
-        &settings.language,
-        sess.as_ref(),
-    ));
-    to_c_json(res)
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_up_next(
+            &c.client,
+            &vid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
 }
 
 #[no_mangle]
@@ -408,100 +436,93 @@ pub unsafe extern "C" fn melos_get_lyrics(
     let vid = from_c_str(video_id);
     let t = from_c_str(title);
     let a = from_c_str(artist);
-    let c = ctx();
-    let sess = current_session();
-    let settings = current_settings();
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
 
-    let lrc = c.rt.block_on(async {
-        let res = lyrics::fetch_synced_lyrics(&c.client, &t, &a, duration_secs).await;
-        if matches!(res, LyricsState::NotFound) {
-            innertube::get_ytm_lyrics_fallback(&c.client, &vid, &settings.language, sess.as_ref())
-                .await
-        } else {
-            res
-        }
-    });
-    to_c_json(Ok(lrc))
+        let lrc = c.rt.block_on(async {
+            let res = lyrics::fetch_synced_lyrics(&c.client, &t, &a, duration_secs).await;
+            if matches!(res, LyricsState::NotFound) {
+                innertube::get_ytm_lyrics_fallback(&c.client, &vid, &settings.language, sess.as_ref())
+                    .await
+            } else {
+                res
+            }
+        });
+        Ok(lrc)
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn melos_playback_state() -> *mut c_char {
-    let snap = ctx().audio.snapshot();
-    to_c_json(Ok(snap))
+    ffi_guard(|| Ok(ctx().audio.snapshot()))
 }
 
 #[no_mangle]
 pub extern "C" fn melos_pause() {
-    ctx().audio.pause();
+    ffi_guard_void(|| ctx().audio.pause());
 }
 
 #[no_mangle]
 pub extern "C" fn melos_resume() {
-    ctx().audio.play();
+    ffi_guard_void(|| ctx().audio.play());
 }
 
 #[no_mangle]
 pub extern "C" fn melos_stop() {
-    ctx().audio.stop();
+    ffi_guard_void(|| ctx().audio.stop());
 }
 
 #[no_mangle]
 pub extern "C" fn melos_seek(seconds: f64) {
-    ctx().audio.seek(seconds);
+    ffi_guard_void(|| ctx().audio.seek(seconds));
 }
 
 #[no_mangle]
 pub extern "C" fn melos_set_volume(volume: f32) {
-    ctx().audio.set_volume(volume);
+    ffi_guard_void(|| ctx().audio.set_volume(volume));
 }
 
 #[no_mangle]
 pub extern "C" fn melos_get_account() -> *mut c_char {
-    let sess = current_session();
-    let info = PublicAccountInfo::from(sess.as_ref());
-    to_c_json(Ok(info))
+    ffi_guard(|| {
+        let sess = current_session();
+        Ok(PublicAccountInfo::from(sess.as_ref()))
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn melos_sign_in_cookies(cookie_header: *const c_char) -> *mut c_char {
     let raw = from_c_str(cookie_header);
-    let parsed = auth::parse_cookie_header(&raw);
-    let (cookie, sapisid) = match parsed {
-        Ok(p) => p,
-        Err(e) => return to_c_json::<PublicAccountInfo>(Err(e)),
-    };
-
-    let c = ctx();
-    match c
-        .rt
-        .block_on(innertube::verify_account(&c.client, cookie, sapisid))
-    {
-        Ok(session) => {
-            if let Err(e) = auth::save_session(&session) {
-                return to_c_json::<PublicAccountInfo>(Err(e));
-            }
-            let info = PublicAccountInfo::from(Some(&session));
-            if let Ok(mut guard) = c.session.lock() {
-                *guard = Some(session);
-            }
-            to_c_json(Ok(info))
+    ffi_guard(move || {
+        let (cookie, sapisid) = auth::parse_cookie_header(&raw)?;
+        let c = ctx();
+        let session = c
+            .rt
+            .block_on(innertube::verify_account(&c.client, cookie, sapisid))?;
+        auth::save_session(&session)?;
+        let info = PublicAccountInfo::from(Some(&session));
+        if let Ok(mut guard) = c.session.lock() {
+            *guard = Some(session);
         }
-        Err(e) => to_c_json::<PublicAccountInfo>(Err(e)),
-    }
+        Ok(info)
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn melos_sign_out() {
-    auth::clear_saved_session();
-    if let Ok(mut guard) = ctx().session.lock() {
-        *guard = None;
-    }
+    ffi_guard_void(|| {
+        auth::clear_saved_session();
+        if let Ok(mut guard) = ctx().session.lock() {
+            *guard = None;
+        }
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn melos_get_session_cookies() -> *mut c_char {
-    let cookie = current_session().map(|s| s.cookie).unwrap_or_default();
-    to_c_json(Ok(cookie))
+    ffi_guard(|| Ok(current_session().map(|s| s.cookie).unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -574,6 +595,20 @@ mod tests {
         assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "LM", true));
         assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "RDCLAK5uy_abc", true));
         assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "MPREb_album", true));
+    }
+
+    #[test]
+    fn unit_ffi_guard_catches_panic_safely() {
+        let ptr = ffi_guard::<String, _>(|| -> Result<String, String> {
+            panic!("simulated internal panic");
+        });
+        assert!(!ptr.is_null());
+        let json = unsafe {
+            let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            melos_free_string(ptr);
+            s
+        };
+        assert!(json.contains(r#""ok":false"#), "Expected ok:false JSON, got {json}");
     }
 
     #[test]
