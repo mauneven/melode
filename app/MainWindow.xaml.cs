@@ -75,7 +75,6 @@ public sealed partial class MainWindow : Window
     private DateTime _lastPlayedAt = DateTime.MinValue;
     private string? _activeCollectionBrowseId;
     private CollectionDetailDto? _activeCollection;
-    private readonly Dictionary<ScrollViewer, (double TargetY, long LastTickMs)> _wheelTargets = new();
 
     private sealed record LyricRowVisual(
         Button Button,
@@ -133,14 +132,6 @@ public sealed partial class MainWindow : Window
         SeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
         SeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
 
-        // Deterministic, smooth mouse-wheel scrolling isolated per panel (never leaks from Queue/Lyrics to Right panel, never locks at bottom!)
-        AttachIsolatedWheelScroll(MainContentStack, () => MainContentScroll);
-        AttachIsolatedWheelScroll(MainContentScroll, () => MainContentScroll);
-        AttachIsolatedWheelScroll(LyricsLinesPanel, () => LyricsScrollViewer);
-        AttachIsolatedWheelScroll(LyricsStage, () => LyricsScrollViewer);
-        AttachIsolatedWheelScroll(QueueStage, () => FindDescendant<ScrollViewer>(QueueListView));
-        AttachIsolatedWheelScroll(QueueListView, () => FindDescendant<ScrollViewer>(QueueListView));
-
         // Set horizontal resize cursor on splitter
         try
         {
@@ -170,59 +161,6 @@ public sealed partial class MainWindow : Window
             CoreBridge.Stop();
             try { _premiumWindow?.Close(); } catch { }
         };
-    }
-
-    // ==================== ISOLATED RELIABLE MOUSE-WHEEL SCROLLING ====================
-    private void AttachIsolatedWheelScroll(UIElement element, Func<ScrollViewer?> getScroller)
-    {
-        element.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((s, e) =>
-        {
-            if (e.Handled) return;
-            var sv = getScroller();
-            if (sv is null)
-            {
-                e.Handled = true;
-                return;
-            }
-
-            int delta = e.GetCurrentPoint(element).Properties.MouseWheelDelta;
-            if (delta == 0) return;
-
-            double maxScroll = sv.ScrollableHeight;
-            if (maxScroll <= 0.5)
-            {
-                // Still mark handled so wheeling over an empty/short Queue NEVER scrolls the right panel!
-                e.Handled = true;
-                return;
-            }
-
-            long now = Environment.TickCount64;
-            double baseOffset = sv.VerticalOffset;
-            if (_wheelTargets.TryGetValue(sv, out var prev) && (now - prev.LastTickMs) < 260)
-            {
-                baseOffset = prev.TargetY;
-            }
-
-            double step = -delta * 0.95;
-            double nextOffset = Math.Clamp(baseOffset + step, 0.0, maxScroll);
-            _wheelTargets[sv] = (nextOffset, now);
-
-            sv.ChangeView(null, nextOffset, null, disableAnimation: false);
-            e.Handled = true;
-        }), handledEventsToo: false);
-    }
-
-    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
-    {
-        int count = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match) return match;
-            var nested = FindDescendant<T>(child);
-            if (nested is not null) return nested;
-        }
-        return null;
     }
 
     // ==================== RESIZABLE SIDEBAR SPLITTER ====================
@@ -796,7 +734,6 @@ public sealed partial class MainWindow : Window
     // ==================== NAVIGATION ====================
     private void ResetMainScroll()
     {
-        _wheelTargets.Remove(MainContentScroll);
         MainContentScroll.ChangeView(null, 0, null, disableAnimation: true);
     }
 
@@ -1519,9 +1456,12 @@ public sealed partial class MainWindow : Window
                 Padding = new Thickness(0, 2, 0, 4),
                 RenderTransform = translate
             };
+            var cardButtons = new List<Button>(itemsList.Count);
             foreach (var item in itemsList)
             {
-                rowPanel.Children.Add(BuildMediaCard(item, cardWidth: cardW));
+                var card = BuildMediaCard(item, cardWidth: cardW);
+                cardButtons.Add(card);
+                rowPanel.Children.Add(card);
             }
 
             // Clipped carousel with LEFT arrow on the left edge & RIGHT arrow on the right edge!
@@ -1563,6 +1503,17 @@ public sealed partial class MainWindow : Window
 
             double currentOffset = 0;
 
+            void SyncCardHitTesting(double vw)
+            {
+                for (int i = 0; i < cardButtons.Count; i++)
+                {
+                    double left = i * (cardW + gap) - currentOffset;
+                    double right = left + cardW;
+                    // Disable hit-testing on cards shifted outside the visible viewport so they NEVER overlap the left sidebar!
+                    cardButtons[i].IsHitTestVisible = right > 4 && left < vw - 4;
+                }
+            }
+
             void UpdateCarouselNav()
             {
                 double vw = clipViewport.ActualWidth;
@@ -1577,6 +1528,7 @@ public sealed partial class MainWindow : Window
                     currentOffset = maxOffset;
                     translate.X = -currentOffset;
                 }
+                SyncCardHitTesting(vw);
                 leftBtn.Visibility = (maxOffset > 8 && currentOffset > 1) ? Visibility.Visible : Visibility.Collapsed;
                 rightBtn.Visibility = (maxOffset > 8 && currentOffset < maxOffset - 1) ? Visibility.Visible : Visibility.Collapsed;
             }
@@ -1599,6 +1551,7 @@ public sealed partial class MainWindow : Window
                 sb.Children.Add(anim);
                 sb.Begin();
 
+                SyncCardHitTesting(vw);
                 leftBtn.Visibility = (maxOffset > 8 && currentOffset > 1) ? Visibility.Visible : Visibility.Collapsed;
                 rightBtn.Visibility = (maxOffset > 8 && currentOffset < maxOffset - 1) ? Visibility.Visible : Visibility.Collapsed;
             }
