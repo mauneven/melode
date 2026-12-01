@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="app/Assets/Melos.svg" width="64" height="64" alt="Melos icon" />
+</p>
+
 # Melos
 
 A fast, lightweight, genuinely native **Windows 11** YouTube Music client built with **WinUI 3 (Windows App SDK)** + a **100% Rust core engine** (`melos_core.dll`).

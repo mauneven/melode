@@ -29,6 +29,9 @@
     <Content Include="Assets\Melos.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="Assets\Melos.svg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <None Include="..\core\target\release\melos_core.dll" Condition="Exists('..\core\target\release\melos_core.dll')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>melos_core.dll</Link>
