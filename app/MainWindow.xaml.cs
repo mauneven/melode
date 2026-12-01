@@ -120,6 +120,27 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private static void ApplyNativeWindowIcon(IntPtr hwnd, string iconPath)
+    {
+        const uint IMAGE_ICON = 1;
+        const uint LR_LOADFROMFILE = 0x0010;
+        const uint WM_SETICON = 0x0080;
+        try
+        {
+            var hBig = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 256, 256, LR_LOADFROMFILE);
+            var hSmall = LoadImage(IntPtr.Zero, iconPath, IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
+            if (hBig != IntPtr.Zero) SendMessage(hwnd, WM_SETICON, (IntPtr)1, hBig);
+            if (hSmall != IntPtr.Zero) SendMessage(hwnd, WM_SETICON, IntPtr.Zero, hSmall);
+        }
+        catch { }
+    }
+
     public MainWindow()
     {
         this.InitializeComponent();
@@ -138,7 +159,10 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new SizeInt32(Math.Max(640, initWinW), Math.Max(520, initWinH)));
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Melos.ico");
         if (File.Exists(iconPath))
+        {
             AppWindow.SetIcon(iconPath);
+            ApplyNativeWindowIcon(mainHwnd, iconPath);
+        }
 
         // 2. Initialize Rust Core Engine + Settings
         CoreBridge.Init();

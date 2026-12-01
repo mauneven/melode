@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Silky outer ring gradient: warm sunset orange -> coral-red -> vibrant YT red -> deep ruby -->
-    <linearGradient id="ringGrad" x1="12%" y1="10%" x2="88%" y2="90%">
-      <stop offset="0%" stop-color="#FF8A38"/>
-      <stop offset="32%" stop-color="#FF4B36"/>
-      <stop offset="68%" stop-color="#E11635"/>
-      <stop offset="100%" stop-color="#9E0D2A"/>
+    <!-- Silky outer ring gradient: deep ruby / YouTube red on TOP -> coral-red -> warm orange on BOTTOM -->
+    <linearGradient id="ringGrad" x1="20%" y1="4%" x2="80%" y2="96%">
+      <stop offset="0%" stop-color="#A80D2B"/>
+      <stop offset="32%" stop-color="#E31736"/>
+      <stop offset="68%" stop-color="#FF4F36"/>
+      <stop offset="100%" stop-color="#FF8C3A"/>
     </linearGradient>
 
     <!-- Windows 11 Media Player smooth dark charcoal acrylic center disc -->
@@ -22,11 +22,11 @@
       <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Luminous near-white Play glyph with a delicate warm orange-red tint -->
-    <linearGradient id="playWarmWhite" x1="15%" y1="8%" x2="85%" y2="92%">
+    <!-- Luminous near-white Play glyph with subtle rose-red top -> warm peach-white bottom -->
+    <linearGradient id="playWarmWhite" x1="20%" y1="6%" x2="80%" y2="94%">
       <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="52%" stop-color="#FFF0E9"/>
-      <stop offset="100%" stop-color="#FFD4CC"/>
+      <stop offset="52%" stop-color="#FFF0EC"/>
+      <stop offset="100%" stop-color="#FFD8C8"/>
     </linearGradient>
 
     <!-- Fine Windows 11 Acrylic micro-grain -->
@@ -48,7 +48,7 @@
     </clipPath>
   </defs>
 
-  <!-- 1. Thick silky orange -> red outer ring -->
+  <!-- 1. Thick silky red (top) -> orange (bottom) outer ring -->
   <circle cx="256" cy="256" r="232" fill="url(#ringGrad)"/>
 
   <!-- 2. Smooth dark charcoal Fluent acrylic center disc -->
@@ -58,7 +58,7 @@
     <rect x="60" y="60" width="392" height="392" filter="url(#w11Grain)" style="mix-blend-mode: overlay;"/>
   </g>
 
-  <!-- 3. Soft rounded Play triangle: bright white softly tinted with warm orange-red -->
+  <!-- 3. Soft rounded Play triangle: bright white softly tinted with warm red-orange -->
   <path d="M 214 176
            C 214 162, 230 154, 242 162
            L 346 238
