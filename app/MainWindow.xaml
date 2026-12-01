@@ -12,12 +12,12 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Hidden 1x1 WebView2 host used ONLY when signed-in Premium user selects Maximum (256 kbps) quality -->
+        <!-- Hidden WebView2 host for Premium 256 kbps audio (collapsed immediately after init so it NEVER steals focus/scroll!) -->
         <WebView2 x:Name="PremiumAudioHost"
                   Grid.Column="0"
                   Width="1"
                   Height="1"
-                  Opacity="0.001"
+                  Opacity="0"
                   IsHitTestVisible="False"
                   HorizontalAlignment="Left"
                   VerticalAlignment="Top" />
@@ -185,9 +185,11 @@
                                TextAlignment="Center"
                                Margin="16" />
                     <ScrollViewer x:Name="LyricsScrollViewer"
-                                  VerticalScrollBarVisibility="Hidden"
+                                  VerticalScrollMode="Enabled"
+                                  VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollMode="Disabled"
                                   HorizontalScrollBarVisibility="Disabled"
+                                  BringIntoViewOnFocusChange="False"
                                   Visibility="Collapsed">
                         <StackPanel x:Name="LyricsLinesPanel"
                                     Spacing="14"
@@ -210,7 +212,13 @@
                           Grid.Row="1"
                           SelectionMode="Single"
                           IsItemClickEnabled="True"
-                          ItemClick="QueueListView_ItemClick">
+                          CanReorderItems="True"
+                          CanDragItems="True"
+                          AllowDrop="True"
+                          ScrollViewer.VerticalScrollBarVisibility="Auto"
+                          ScrollViewer.BringIntoViewOnFocusChange="False"
+                          ItemClick="QueueListView_ItemClick"
+                          RightTapped="QueueListView_RightTapped">
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid Padding="2,6" ColumnSpacing="10">
@@ -385,7 +393,7 @@
             </StackPanel>
         </Grid>
 
-        <!-- ==================== RESIZABLE DRAG SPLITTER ==================== -->
+        <!-- ==================== INVISIBLE RESIZABLE DRAG SPLITTER ==================== -->
         <Grid x:Name="SidebarSplitter"
               Grid.Column="1"
               Background="Transparent"
@@ -395,14 +403,13 @@
               PointerMoved="SidebarSplitter_PointerMoved"
               PointerReleased="SidebarSplitter_PointerReleased"
               PointerCaptureLost="SidebarSplitter_PointerReleased">
-            <Border x:Name="SplitterGrip"
-                    Width="3"
-                    Height="48"
-                    CornerRadius="2"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Background="{ThemeResource TextFillColorTertiaryBrush}"
-                    Opacity="0.22" />
+            <Rectangle x:Name="SplitterLine"
+                       Width="2"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Stretch"
+                       Margin="0,56,0,16"
+                       Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                       Opacity="0" />
         </Grid>
 
         <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
@@ -567,13 +574,24 @@
                         <InfoBar x:Name="ContentErrorBar"
                                  IsOpen="False"
                                  Severity="Error"
-                                 VerticalAlignment="Top" />
+                                 VerticalAlignment="Top"
+                                 Canvas.ZIndex="10" />
+
+                        <InfoBar x:Name="ToastInfoBar"
+                                 IsOpen="False"
+                                 Severity="Success"
+                                 IsClosable="True"
+                                 VerticalAlignment="Bottom"
+                                 HorizontalAlignment="Right"
+                                 Margin="0,0,16,12"
+                                 Canvas.ZIndex="12" />
 
                         <ScrollViewer x:Name="MainContentScroll"
                                       VerticalScrollMode="Enabled"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollMode="Disabled"
-                                      HorizontalScrollBarVisibility="Disabled">
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      BringIntoViewOnFocusChange="False">
                             <StackPanel x:Name="MainContentStack" Spacing="24" Padding="0,0,12,28" />
                         </ScrollViewer>
                     </Grid>

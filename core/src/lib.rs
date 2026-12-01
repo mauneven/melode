@@ -242,6 +242,110 @@ pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn melos_create_playlist(
+    title: *const c_char,
+    description: *const c_char,
+    privacy: *const c_char,
+) -> *mut c_char {
+    let t = from_c_str(title);
+    let d = from_c_str(description);
+    let p = from_c_str(privacy);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::create_playlist(
+        &c.client,
+        &t,
+        &d,
+        &p,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_add_to_playlist(
+    playlist_id: *const c_char,
+    video_id: *const c_char,
+) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    let vid = from_c_str(video_id);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::add_to_playlist(
+        &c.client,
+        &pid,
+        &vid,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res.map(|_| true))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_remove_from_playlist(
+    playlist_id: *const c_char,
+    video_id: *const c_char,
+    set_video_id: *const c_char,
+) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    let vid = from_c_str(video_id);
+    let svid = from_c_str(set_video_id);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::remove_from_playlist(
+        &c.client,
+        &pid,
+        &vid,
+        &svid,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res.map(|_| true))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_edit_playlist(
+    playlist_id: *const c_char,
+    title: *const c_char,
+    description: *const c_char,
+) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    let t = from_c_str(title);
+    let d = from_c_str(description);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::edit_playlist_metadata(
+        &c.client,
+        &pid,
+        &t,
+        &d,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res.map(|_| true))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_delete_playlist(playlist_id: *const c_char) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::delete_playlist(
+        &c.client,
+        &pid,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res.map(|_| true))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64) -> *mut c_char {
     let vid = from_c_str(video_id);
     let c = ctx();

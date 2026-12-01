@@ -55,6 +55,8 @@ impl Default for AppSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Track {
     pub video_id: String,
+    #[serde(default)]
+    pub set_video_id: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
@@ -133,6 +135,8 @@ pub struct LibraryData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionDetail {
+    pub playlist_id: String,
+    pub is_editable: bool,
     pub title: String,
     pub subtitle: String,
     pub thumbnail_url: String,

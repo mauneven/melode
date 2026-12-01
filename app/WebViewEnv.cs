@@ -4,7 +4,7 @@ using System.IO;
 namespace Melos;
 
 /// Shared WebView2 environment so SignInWindow and the Premium 256 kbps audio host
-/// use the exact same Google session cookies and allow seamless audio autoplay.
+/// use the exact same Google session cookies, allow autoplay, and keep playing cleanly when collapsed.
 public static class WebViewEnv
 {
     private static Task<CoreWebView2Environment>? _sharedEnvTask;
@@ -22,7 +22,11 @@ public static class WebViewEnv
         Directory.CreateDirectory(UserDataFolder);
         var options = new CoreWebView2EnvironmentOptions
         {
-            AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required --disable-features=AudioServiceOutOfProcess"
+            AdditionalBrowserArguments =
+                "--autoplay-policy=no-user-gesture-required " +
+                "--disable-background-timer-throttling " +
+                "--disable-renderer-backgrounding " +
+                "--disable-backgrounding-occluded-windows"
         };
         _sharedEnvTask = CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, options).AsTask();
         return _sharedEnvTask;

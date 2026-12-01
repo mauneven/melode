@@ -461,12 +461,212 @@ pub async fn get_collection(
         title = "Playlist".into();
     }
 
+    let playlist_id = normalized_id
+        .strip_prefix("VL")
+        .unwrap_or(&normalized_id)
+        .to_string();
+    let raw_str = data.to_string();
+    let is_editable = session.is_some()
+        && (raw_str.contains("playlistEditorEndpoint")
+            || raw_str.contains("ACTION_REMOVE_VIDEO")
+            || (playlist_id.starts_with("PL") && tracks.iter().any(|t| t.set_video_id.is_some())));
+
     Ok(CollectionDetail {
+        playlist_id,
+        is_editable,
         title,
         subtitle,
         thumbnail_url,
         tracks,
     })
+}
+
+pub async fn create_playlist(
+    client: &Client,
+    title: &str,
+    description: &str,
+    privacy: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<String, String> {
+    let sess = session.ok_or("Debes iniciar sesión para crear playlists")?;
+    let privacy_status = match privacy.to_uppercase().as_str() {
+        "PUBLIC" => "PUBLIC",
+        "UNLISTED" => "UNLISTED",
+        _ => "PRIVATE",
+    };
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "title": title,
+        "description": description,
+        "privacyStatus": privacy_status,
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/playlist/create?prettyPrint=false"),
+        Some(sess),
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error creando playlist: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("No se pudo crear la playlist (HTTP {})", resp.status()));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Respuesta inválida al crear playlist: {e}"))?;
+
+    let pid = data
+        .get("playlistId")
+        .and_then(|v| v.as_str())
+        .ok_or("YouTube Music no devolvió un ID de playlist")?;
+
+    Ok(pid.to_string())
+}
+
+pub async fn add_to_playlist(
+    client: &Client,
+    playlist_id: &str,
+    video_id: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<(), String> {
+    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "playlistId": clean_pid,
+        "actions": [{
+            "action": "ACTION_ADD_VIDEO",
+            "addedVideoId": video_id,
+            "dedupeOption": "DEDUPE_OPTION_SKIP"
+        }]
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false"),
+        Some(sess),
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error agregando canción: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Error agregando a playlist (HTTP {})", resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn remove_from_playlist(
+    client: &Client,
+    playlist_id: &str,
+    video_id: &str,
+    set_video_id: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<(), String> {
+    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "playlistId": clean_pid,
+        "actions": [{
+            "action": "ACTION_REMOVE_VIDEO",
+            "removedVideoId": video_id,
+            "setVideoId": set_video_id
+        }]
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false"),
+        Some(sess),
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error quitando canción: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Error quitando de playlist (HTTP {})", resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn edit_playlist_metadata(
+    client: &Client,
+    playlist_id: &str,
+    title: &str,
+    description: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<(), String> {
+    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "playlistId": clean_pid,
+        "actions": [
+            { "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title },
+            { "action": "ACTION_SET_PLAYLIST_DESCRIPTION", "playlistDescription": description }
+        ]
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false"),
+        Some(sess),
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error actualizando playlist: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Error actualizando playlist (HTTP {})", resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn delete_playlist(
+    client: &Client,
+    playlist_id: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<(), String> {
+    let sess = session.ok_or("Debes iniciar sesión para eliminar playlists")?;
+    let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "playlistId": clean_pid,
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/playlist/delete?prettyPrint=false"),
+        Some(sess),
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error eliminando playlist: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Error eliminando playlist (HTTP {})", resp.status()));
+    }
+    Ok(())
 }
 
 pub async fn browse_shelves(
@@ -813,6 +1013,7 @@ pub async fn get_up_next(
             if !title.is_empty() {
                 tracks.push(Track {
                     video_id: vid.to_string(),
+                    set_video_id: None,
                     title,
                     artist,
                     album: None,
@@ -1369,6 +1570,7 @@ fn parse_card_shelf(card: &Value) -> Option<Track> {
 
     Some(Track {
         video_id,
+        set_video_id: None,
         title,
         artist,
         album,
@@ -1391,6 +1593,11 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         })
         .and_then(|v| v.as_str())?
         .to_string();
+
+    let set_video_id = item
+        .pointer("/playlistItemData/playlistSetVideoId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     let cols = item.get("flexColumns").and_then(|v| v.as_array())?;
     let title = cols
@@ -1420,6 +1627,7 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
 
     Some(Track {
         video_id,
+        set_video_id,
         title,
         artist,
         album,

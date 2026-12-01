@@ -12,6 +12,7 @@ public record AppSettingsDto(
 
 public record TrackDto(
     [property: JsonPropertyName("video_id")] string VideoId,
+    [property: JsonPropertyName("set_video_id")] string? SetVideoId,
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("artist")] string Artist,
     [property: JsonPropertyName("album")] string? Album,
@@ -41,7 +42,7 @@ public record MediaItemDto(
 )
 {
     public TrackDto ToTrack() => new(
-        VideoId, Title, Artist, null, DurationSecs, DurationText, ThumbnailUrl, HighResThumbnailUrl, IsExplicit);
+        VideoId, null, Title, Artist, null, DurationSecs, DurationText, ThumbnailUrl, HighResThumbnailUrl, IsExplicit);
 }
 
 public record ShelfDto(
@@ -68,6 +69,8 @@ public record LibraryDataDto(
 );
 
 public record CollectionDetailDto(
+    [property: JsonPropertyName("playlist_id")] string PlaylistId,
+    [property: JsonPropertyName("is_editable")] bool IsEditable,
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("subtitle")] string Subtitle,
     [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
@@ -146,6 +149,32 @@ public static class CoreBridge
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_get_collection([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_create_playlist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string description,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string privacy);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_add_to_playlist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_remove_from_playlist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string setVideoId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_edit_playlist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string description);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_delete_playlist([MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_play([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId, double durationHint);
@@ -261,6 +290,21 @@ public static class CoreBridge
 
     public static Task<(CollectionDetailDto? Data, string? Error)> GetCollectionAsync(string browseId) =>
         Task.Run(() => Unwrap<CollectionDetailDto>(melos_get_collection(browseId)));
+
+    public static Task<(string? Data, string? Error)> CreatePlaylistAsync(string title, string description, string privacy) =>
+        Task.Run(() => Unwrap<string>(melos_create_playlist(title, description, privacy)));
+
+    public static Task<(bool Data, string? Error)> AddToPlaylistAsync(string playlistId, string videoId) =>
+        Task.Run(() => Unwrap<bool>(melos_add_to_playlist(playlistId, videoId)));
+
+    public static Task<(bool Data, string? Error)> RemoveFromPlaylistAsync(string playlistId, string videoId, string setVideoId) =>
+        Task.Run(() => Unwrap<bool>(melos_remove_from_playlist(playlistId, videoId, setVideoId)));
+
+    public static Task<(bool Data, string? Error)> EditPlaylistAsync(string playlistId, string title, string description) =>
+        Task.Run(() => Unwrap<bool>(melos_edit_playlist(playlistId, title, description)));
+
+    public static Task<(bool Data, string? Error)> DeletePlaylistAsync(string playlistId) =>
+        Task.Run(() => Unwrap<bool>(melos_delete_playlist(playlistId)));
 
     public static Task<(AudioStreamDto? Data, string? Error)> PlayAsync(string videoId, double durationHint) =>
         Task.Run(() => Unwrap<AudioStreamDto>(melos_play(videoId, durationHint)));
