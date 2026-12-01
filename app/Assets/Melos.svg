@@ -1,32 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Silky outer ring gradient: vibrant YouTube Music red -> ruby -> deep vinotinto -->
-    <linearGradient id="redRingGrad" x1="12%" y1="10%" x2="88%" y2="90%">
-      <stop offset="0%" stop-color="#FF244C"/>
-      <stop offset="35%" stop-color="#E0163B"/>
-      <stop offset="70%" stop-color="#A60F30"/>
-      <stop offset="100%" stop-color="#6B0A22"/>
+    <!-- Silky outer ring gradient: warm sunset orange -> coral-red -> vibrant YT red -> deep ruby -->
+    <linearGradient id="ringGrad" x1="12%" y1="10%" x2="88%" y2="90%">
+      <stop offset="0%" stop-color="#FF8A38"/>
+      <stop offset="32%" stop-color="#FF4B36"/>
+      <stop offset="68%" stop-color="#E11635"/>
+      <stop offset="100%" stop-color="#9E0D2A"/>
     </linearGradient>
 
-    <!-- Windows 11 Media Player smooth dark charcoal acrylic inner disc -->
+    <!-- Windows 11 Media Player smooth dark charcoal acrylic center disc -->
     <linearGradient id="darkDiscGrad" x1="18%" y1="10%" x2="82%" y2="92%">
       <stop offset="0%" stop-color="#3E3C40"/>
       <stop offset="48%" stop-color="#29272B"/>
       <stop offset="100%" stop-color="#171619"/>
     </linearGradient>
 
-    <!-- Ultra-subtle top liquid-glass sheen over the dark disc -->
+    <!-- Whisper-soft top liquid-glass sheen over the dark disc -->
     <radialGradient id="discLiquidSheen" cx="32%" cy="20%" r="72%">
       <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.11"/>
       <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.02"/>
       <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Matching silky red -> vinotinto gradient for the rounded Play glyph -->
-    <linearGradient id="playRedGrad" x1="15%" y1="10%" x2="85%" y2="92%">
-      <stop offset="0%" stop-color="#FF2A52"/>
-      <stop offset="45%" stop-color="#DC163B"/>
-      <stop offset="100%" stop-color="#870D29"/>
+    <!-- Luminous near-white Play glyph with a delicate warm orange-red tint -->
+    <linearGradient id="playWarmWhite" x1="15%" y1="8%" x2="85%" y2="92%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#FFF0E9"/>
+      <stop offset="100%" stop-color="#FFD4CC"/>
     </linearGradient>
 
     <!-- Fine Windows 11 Acrylic micro-grain -->
@@ -38,9 +38,9 @@
       </feComponentTransfer>
     </filter>
 
-    <!-- Soft Fluent elevation shadow under Play triangle (like W11 Media Player) -->
+    <!-- Soft Fluent elevation shadow under Play triangle -->
     <filter id="playShadow" x="-25%" y="-25%" width="150%" height="150%">
-      <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#000000" flood-opacity="0.52"/>
+      <feDropShadow dx="0" dy="8" stdDeviation="11" flood-color="#000000" flood-opacity="0.50"/>
     </filter>
 
     <clipPath id="innerDiscClip">
@@ -48,23 +48,22 @@
     </clipPath>
   </defs>
 
-  <!-- 1. Thick silky red-to-vinotinto outer ring (exact Windows 11 Media Player proportion) -->
-  <circle cx="256" cy="256" r="232" fill="url(#redRingGrad)"/>
+  <!-- 1. Thick silky orange -> red outer ring -->
+  <circle cx="256" cy="256" r="232" fill="url(#ringGrad)"/>
 
   <!-- 2. Smooth dark charcoal Fluent acrylic center disc -->
   <g clip-path="url(#innerDiscClip)">
     <circle cx="256" cy="256" r="196" fill="url(#darkDiscGrad)"/>
     <circle cx="256" cy="256" r="196" fill="url(#discLiquidSheen)"/>
-    <!-- Subtle Windows 11 Acrylic tactile micro-grain -->
     <rect x="60" y="60" width="392" height="392" filter="url(#w11Grain)" style="mix-blend-mode: overlay;"/>
   </g>
 
-  <!-- 3. Soft, cleanly rounded Play triangle in matching red -> vinotinto gradient -->
+  <!-- 3. Soft rounded Play triangle: bright white softly tinted with warm orange-red -->
   <path d="M 214 176
            C 214 162, 230 154, 242 162
            L 346 238
            C 356 246, 356 266, 346 274
            L 242 350
            C 230 358, 214 350, 214 336 Z"
-        fill="url(#playRedGrad)" filter="url(#playShadow)"/>
+        fill="url(#playWarmWhite)" filter="url(#playShadow)"/>
 </svg>
