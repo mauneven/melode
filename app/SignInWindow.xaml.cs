@@ -65,9 +65,23 @@ public sealed partial class SignInWindow : Window
                 }
             };
 
-            // Direct official Google login redirecting to YouTube Music (localized to app language)
-            var hl = L10n.Lang is "en" or "pt" ? L10n.Lang : "es";
-            core.Navigate($"https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl={hl}");
+            // Clear ONLY YouTube/YouTube Music session cookies while keeping accounts.google.com cookies intact!
+            // That way Google's Account Chooser remembers the previous account (1-click sign-in)
+            // AND always lets the user pick or switch to another Google account instead of auto-signing in.
+            try
+            {
+                var ytCookies = await core.CookieManager.GetCookiesAsync("https://music.youtube.com");
+                foreach (var ck in ytCookies)
+                {
+                    if (ck.Domain.Contains("youtube.com", StringComparison.OrdinalIgnoreCase))
+                        core.CookieManager.DeleteCookie(ck);
+                }
+            }
+            catch { }
+
+            // Official Google Account Chooser (NO passive=true -> always prompts to choose/switch account!)
+            var hl = L10n.GetYouTubeHl(L10n.Lang);
+            core.Navigate($"https://accounts.google.com/AccountChooser?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl={hl}");
         }
         catch
         {

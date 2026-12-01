@@ -1,7 +1,7 @@
 use crate::auth::compute_sapisidhash;
 use crate::models::{
-    AccountSession, AudioStreamCandidate, CollectionDetail, ExploreData, LibraryData, LyricsState,
-    MediaItem, MoodChip, SearchFilter, Shelf, Track, parse_duration_text,
+    AccountSession, ArtistDetail, ArtistRef, AudioStreamCandidate, CollectionDetail, ExploreData,
+    LibraryData, LyricsState, MediaItem, MoodChip, SearchFilter, Shelf, Track, parse_duration_text,
 };
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -43,17 +43,50 @@ fn apply_web_remix_headers(
         r = r
             .header("Cookie", &s.cookie)
             .header("Authorization", compute_sapisidhash(&s.sapisid))
+            .header("X-Origin", "https://music.youtube.com")
             .header("X-Goog-AuthUser", "0");
     }
     r
 }
 
-fn web_remix_context(lang: &str, visitor_data: Option<&str>) -> Value {
-    let hl = match lang {
+pub fn resolve_youtube_hl(lang: &str) -> &'static str {
+    let normalized = lang.trim().replace('_', "-").to_ascii_lowercase();
+    if normalized.starts_with("zh") {
+        if normalized.contains("hant")
+            || normalized.contains("-tw")
+            || normalized.contains("-hk")
+            || normalized.contains("-mo")
+        {
+            return "zh-TW";
+        }
+        return "zh-CN";
+    }
+    let primary = normalized.split('-').next().unwrap_or("en");
+    match primary {
         "en" => "en",
+        "es" => "es",
         "pt" => "pt",
-        _ => "es",
-    };
+        "fr" => "fr",
+        "de" => "de",
+        "it" => "it",
+        "ja" => "ja",
+        "ko" => "ko",
+        "ru" => "ru",
+        "ar" => "ar",
+        "hi" => "hi",
+        "tr" => "tr",
+        "pl" => "pl",
+        "nl" => "nl",
+        "id" => "id",
+        "vi" => "vi",
+        "th" => "th",
+        "uk" => "uk",
+        _ => "en",
+    }
+}
+
+fn web_remix_context(lang: &str, visitor_data: Option<&str>) -> Value {
+    let hl = resolve_youtube_hl(lang);
     let mut client = json!({
         "clientName": "WEB_REMIX",
         "clientVersion": WEB_REMIX_CLIENT_VERSION,
@@ -121,16 +154,16 @@ pub async fn search(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error de red al buscar: {e}"))?;
+    .map_err(|e| format!("Network error while searching: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
+        return Err(format!("YouTube Music returned HTTP {}", resp.status()));
     }
 
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error leyendo búsqueda: {e}"))?;
+        .map_err(|e| format!("Failed to read search response: {e}"))?;
 
     let mut tracks = Vec::new();
     let mut seen_ids = HashSet::new();
@@ -223,16 +256,16 @@ pub async fn get_home(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error cargando inicio: {e}"))?;
+    .map_err(|e| format!("Failed to load Home: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
+        return Err(format!("YouTube Music returned HTTP {}", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error leyendo inicio: {e}"))?;
+        .map_err(|e| format!("Failed to read Home response: {e}"))?;
 
     let vd = data
         .pointer("/responseContext/visitorData")
@@ -302,16 +335,16 @@ pub async fn get_explore(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error cargando Explorar: {e}"))?;
+    .map_err(|e| format!("Failed to load Explore: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Explorar respondió HTTP {}", resp.status()));
+        return Err(format!("Explore returned HTTP {}", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error parseando Explorar: {e}"))?;
+        .map_err(|e| format!("Failed to parse Explore response: {e}"))?;
 
     let mut moods = Vec::new();
     let mut shelves = Vec::new();
@@ -415,7 +448,7 @@ async fn browse_media_items(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error de red: {e}"))?;
+    .map_err(|e| format!("Network error: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
@@ -454,22 +487,35 @@ pub async fn get_collection(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error abriendo colección: {e}"))?;
+    .map_err(|e| format!("Failed to open collection: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
+        return Err(format!("YouTube Music returned HTTP {}", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error parseando colección: {e}"))?;
+        .map_err(|e| format!("Failed to parse collection: {e}"))?;
 
     // Extract header (supports both musicResponsiveHeaderRenderer and musicDetailHeaderRenderer)
     let mut title = String::new();
     let mut subtitle = String::new();
     let mut thumbnail_url = String::new();
-    extract_collection_header(&data, &mut title, &mut subtitle, &mut thumbnail_url);
+    let mut header_artist = String::new();
+    let mut header_artist_browse_id: Option<String> = None;
+    extract_collection_header(
+        &data,
+        &mut title,
+        &mut subtitle,
+        &mut thumbnail_url,
+        &mut header_artist,
+        &mut header_artist_browse_id,
+    );
+
+    let is_album = normalized_id.starts_with("MPREb");
+    let album_bid_opt = if is_album { Some(normalized_id.as_str()) } else { None };
+    let fallback_album_name = if is_album { title.as_str() } else { "" };
 
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
@@ -478,10 +524,28 @@ pub async fn get_collection(
     // prevents YouTube Music's bottom "Suggestions" shelf from polluting the user's own playlist!
     let playlist_shelf = find_object_by_key(&data, "musicPlaylistShelfRenderer");
     let mut next_cont = if let Some(shelf) = playlist_shelf {
-        collect_tracks_recursive(shelf, &mut tracks, &mut seen, &title, &thumbnail_url);
+        collect_tracks_recursive(
+            shelf,
+            &mut tracks,
+            &mut seen,
+            fallback_album_name,
+            &thumbnail_url,
+            &header_artist,
+            header_artist_browse_id.as_deref(),
+            album_bid_opt,
+        );
         find_continuation(shelf)
     } else {
-        collect_tracks_recursive(&data, &mut tracks, &mut seen, &title, &thumbnail_url);
+        collect_tracks_recursive(
+            &data,
+            &mut tracks,
+            &mut seen,
+            fallback_album_name,
+            &thumbnail_url,
+            &header_artist,
+            header_artist_browse_id.as_deref(),
+            album_bid_opt,
+        );
         None
     };
 
@@ -512,7 +576,16 @@ pub async fn get_collection(
             break;
         };
         let cont_scope = find_object_by_key(&cdata, "musicPlaylistShelfContinuation").unwrap_or(&cdata);
-        collect_tracks_recursive(cont_scope, &mut tracks, &mut seen, &title, &thumbnail_url);
+        collect_tracks_recursive(
+            cont_scope,
+            &mut tracks,
+            &mut seen,
+            fallback_album_name,
+            &thumbnail_url,
+            &header_artist,
+            header_artist_browse_id.as_deref(),
+            album_bid_opt,
+        );
         next_cont = find_continuation(cont_scope);
     }
 
@@ -556,7 +629,7 @@ pub async fn create_playlist(
     lang: &str,
     session: Option<&AccountSession>,
 ) -> Result<String, String> {
-    let sess = session.ok_or("Debes iniciar sesión para crear playlists")?;
+    let sess = session.ok_or("Sign in required to create playlists")?;
     let privacy_status = match privacy.to_uppercase().as_str() {
         "PUBLIC" => "PUBLIC",
         "UNLISTED" => "UNLISTED",
@@ -578,21 +651,21 @@ pub async fn create_playlist(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error creando playlist: {e}"))?;
+    .map_err(|e| format!("Failed to create playlist: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("No se pudo crear la playlist (HTTP {})", resp.status()));
+        return Err(format!("Failed to create playlist (HTTP {})", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Respuesta inválida al crear playlist: {e}"))?;
+        .map_err(|e| format!("Invalid create playlist response: {e}"))?;
 
     let pid = data
         .get("playlistId")
         .and_then(|v| v.as_str())
-        .ok_or("YouTube Music no devolvió un ID de playlist")?;
+        .ok_or("YouTube Music did not return a playlist ID")?;
 
     Ok(pid.to_string())
 }
@@ -604,7 +677,7 @@ pub async fn add_to_playlist(
     lang: &str,
     session: Option<&AccountSession>,
 ) -> Result<(), String> {
-    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let sess = session.ok_or("Sign in required to edit playlists")?;
     let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
 
     let body = json!({
@@ -625,10 +698,10 @@ pub async fn add_to_playlist(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error agregando canción: {e}"))?;
+    .map_err(|e| format!("Failed to add song to playlist: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Error agregando a playlist (HTTP {})", resp.status()));
+        return Err(format!("Failed to add song to playlist (HTTP {})", resp.status()));
     }
     Ok(())
 }
@@ -641,33 +714,64 @@ pub async fn remove_from_playlist(
     lang: &str,
     session: Option<&AccountSession>,
 ) -> Result<(), String> {
-    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let sess = session.ok_or("Sign in required to edit playlists")?;
     let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
 
-    let body = json!({
-        "context": web_remix_context(lang, None),
-        "playlistId": clean_pid,
-        "actions": [{
+    // Helper that calls browse/edit_playlist and verifies YouTube's JSON status == STATUS_SUCCEEDED
+    async fn send_remove_action(
+        client: &Client,
+        sess: &AccountSession,
+        lang: &str,
+        clean_pid: &str,
+        action: Value,
+    ) -> Result<bool, String> {
+        let body = json!({
+            "context": web_remix_context(lang, None),
+            "playlistId": clean_pid,
+            "actions": [action]
+        });
+
+        let resp = apply_web_remix_headers(
+            client.post("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false"),
+            Some(sess),
+            None,
+        )
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to remove song from playlist: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!("Failed to remove song from playlist (HTTP {})", resp.status()));
+        }
+
+        let data: Value = resp.json().await.unwrap_or(Value::Null);
+        let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        Ok(status == "STATUS_SUCCEEDED")
+    }
+
+    // 1. Primary: ACTION_REMOVE_VIDEO with exact setVideoId + removedVideoId
+    if !set_video_id.is_empty() {
+        let primary_action = json!({
             "action": "ACTION_REMOVE_VIDEO",
             "removedVideoId": video_id,
             "setVideoId": set_video_id
-        }]
-    });
-
-    let resp = apply_web_remix_headers(
-        client.post("https://music.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false"),
-        Some(sess),
-        None,
-    )
-    .json(&body)
-    .send()
-    .await
-    .map_err(|e| format!("Error quitando canción: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Error quitando de playlist (HTTP {})", resp.status()));
+        });
+        if send_remove_action(client, sess, lang, clean_pid, primary_action).await? {
+            return Ok(());
+        }
     }
-    Ok(())
+
+    // 2. Fallback: ACTION_REMOVE_VIDEO_BY_VIDEO_ID (handles stale/mismatched setVideoId)
+    let fallback_action = json!({
+        "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID",
+        "removedVideoId": video_id
+    });
+    if send_remove_action(client, sess, lang, clean_pid, fallback_action).await? {
+        return Ok(());
+    }
+
+    Err("YouTube Music rejected removing this track from the playlist.".into())
 }
 
 pub async fn edit_playlist_metadata(
@@ -678,7 +782,7 @@ pub async fn edit_playlist_metadata(
     lang: &str,
     session: Option<&AccountSession>,
 ) -> Result<(), String> {
-    let sess = session.ok_or("Debes iniciar sesión para editar playlists")?;
+    let sess = session.ok_or("Sign in required to edit playlists")?;
     let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
 
     let body = json!({
@@ -698,10 +802,10 @@ pub async fn edit_playlist_metadata(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error actualizando playlist: {e}"))?;
+    .map_err(|e| format!("Failed to update playlist: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Error actualizando playlist (HTTP {})", resp.status()));
+        return Err(format!("Failed to update playlist (HTTP {})", resp.status()));
     }
     Ok(())
 }
@@ -712,7 +816,7 @@ pub async fn delete_playlist(
     lang: &str,
     session: Option<&AccountSession>,
 ) -> Result<(), String> {
-    let sess = session.ok_or("Debes iniciar sesión para eliminar playlists")?;
+    let sess = session.ok_or("Sign in required to delete playlists")?;
     let clean_pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
 
     let body = json!({
@@ -728,10 +832,10 @@ pub async fn delete_playlist(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error eliminando playlist: {e}"))?;
+    .map_err(|e| format!("Failed to delete playlist: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("Error eliminando playlist (HTTP {})", resp.status()));
+        return Err(format!("Failed to delete playlist (HTTP {})", resp.status()));
     }
     Ok(())
 }
@@ -761,21 +865,241 @@ pub async fn browse_shelves(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error de red: {e}"))?;
+    .map_err(|e| format!("Network error: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
+        return Err(format!("YouTube Music returned HTTP {}", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error leyendo respuesta: {e}"))?;
+        .map_err(|e| format!("Failed to read response: {e}"))?;
 
     let mut shelves = Vec::new();
     let mut moods = Vec::new();
     extract_shelves_and_moods(&data, &mut shelves, &mut moods);
     Ok(shelves)
+}
+
+/// Fetches a full Artist page (`UC...`) including header info, top songs, and discography shelves.
+/// If `browse_id` is empty, resolves the artist channel ID via YouTube Music artist search.
+pub async fn get_artist(
+    client: &Client,
+    browse_id: &str,
+    fallback_name: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<ArtistDetail, String> {
+    let resolved_id = if !browse_id.trim().is_empty()
+        && (browse_id.starts_with("UC") || browse_id.starts_with("MPAD") || browse_id.starts_with("FEmusic"))
+    {
+        browse_id.trim().to_string()
+    } else {
+        find_artist_browse_id(client, fallback_name, lang, session)
+            .await
+            .ok_or_else(|| format!("Artist \"{fallback_name}\" not found"))?
+    };
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "browseId": resolved_id,
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"),
+        session,
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Failed to load artist: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("YouTube Music returned HTTP {}", resp.status()));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse artist response: {e}"))?;
+
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut subscribers = String::new();
+    let mut thumbnail_url = String::new();
+
+    if let Some(h) = find_object_by_key(&data, "musicImmersiveHeaderRenderer")
+        .or_else(|| find_object_by_key(&data, "musicVisualHeaderRenderer"))
+    {
+        if let Some(t) = runs_text(h.get("title")) {
+            name = t;
+        }
+        if let Some(d) = runs_text(h.get("description")) {
+            description = d;
+        }
+        if let Some(sub) = runs_text(
+            h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText")
+                .or_else(|| h.pointer("/subscriptionButton/subscribeButtonRenderer/longSubscriberCountText")),
+        ) {
+            subscribers = sub;
+        }
+        let (thumb, hi) = extract_thumbnails(
+            h.pointer("/thumbnail/musicThumbnailRenderer/thumbnail")
+                .or_else(|| h.pointer("/foregroundThumbnail/musicThumbnailRenderer/thumbnail")),
+        );
+        thumbnail_url = if !hi.is_empty() { hi } else { thumb };
+    }
+
+    if name.is_empty() {
+        name = fallback_name.trim().to_string();
+    }
+
+    // Top songs come from the primary `musicShelfRenderer` on artist pages
+    let mut top_songs = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(song_shelf) = find_object_by_key(&data, "musicShelfRenderer") {
+        collect_tracks_recursive(
+            song_shelf,
+            &mut top_songs,
+            &mut seen,
+            "",
+            &thumbnail_url,
+            &name,
+            Some(&resolved_id),
+            None,
+        );
+    }
+
+    // Remaining discography carousels (Albums, Singles, Featured on, etc.)
+    let mut shelves = Vec::new();
+    let mut moods = Vec::new();
+    extract_shelves_and_moods(&data, &mut shelves, &mut moods);
+    // Avoid duplicating Top Songs shelf if extract_shelves_and_moods also picked up musicShelfRenderer
+    if !top_songs.is_empty() {
+        let top_ids: HashSet<&str> = top_songs.iter().map(|t| t.video_id.as_str()).collect();
+        shelves.retain(|s| {
+            let track_overlap = s
+                .items
+                .iter()
+                .filter(|i| i.kind == "track" && top_ids.contains(i.video_id.as_str()))
+                .count();
+            !(track_overlap > 0 && track_overlap * 2 >= s.items.len())
+        });
+    }
+
+    Ok(ArtistDetail {
+        browse_id: resolved_id,
+        name,
+        description,
+        subscribers,
+        thumbnail_url,
+        top_songs,
+        shelves,
+    })
+}
+
+async fn find_artist_browse_id(
+    client: &Client,
+    artist_name: &str,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Option<String> {
+    let query = artist_name
+        .split(&[',', '&', '•'][..])
+        .next()
+        .unwrap_or(artist_name)
+        .trim();
+    if query.is_empty() {
+        return None;
+    }
+
+    let body = json!({
+        "context": web_remix_context(lang, None),
+        "query": query,
+        "params": "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false"),
+        session,
+        None,
+    )
+    .json(&body)
+    .send()
+    .await
+    .ok()?;
+
+    if !resp.status().is_success() {
+        return None;
+    }
+    let data: Value = resp.json().await.ok()?;
+    let mut found = None;
+    find_browse_id_by_page_type(&data, "MUSIC_PAGE_TYPE_ARTIST", "UC", &mut found);
+    found
+}
+
+/// Resolves the Album `browseId` (`MPREb_...`) for a song when not already attached to Track metadata.
+pub async fn resolve_album_browse_id(
+    client: &Client,
+    video_id: &str,
+    title: &str,
+    artist: &str,
+    album_hint: Option<&str>,
+    lang: &str,
+    session: Option<&AccountSession>,
+) -> Result<String, String> {
+    // 1. Query `/next` for the exact videoId: YouTube Music embeds the album browseEndpoint on the active item!
+    if !video_id.trim().is_empty() {
+        let body = json!({
+            "context": web_remix_context(lang, None),
+            "videoId": video_id,
+            "isAudioOnly": true,
+        });
+        if let Ok(resp) = apply_web_remix_headers(
+            client.post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false"),
+            session,
+            None,
+        )
+        .json(&body)
+        .send()
+        .await
+        {
+            if resp.status().is_success() {
+                if let Ok(data) = resp.json::<Value>().await {
+                    if let Some(items) = data
+                        .pointer("/contents/singleColumnMusicWatchNextResultsRenderer/tabbedRenderer/watchNextTabbedResultsRenderer/tabs/0/tabRenderer/content/musicQueueRenderer/content/playlistPanelRenderer/contents")
+                        .and_then(|v| v.as_array())
+                    {
+                        for item in items {
+                            if let Some(r) = item.get("playlistPanelVideoRenderer") {
+                                if r.get("videoId").and_then(|v| v.as_str()) == Some(video_id) {
+                                    let (_, alb_id) = extract_artist_and_album_browse_ids(r);
+                                    if let Some(id) = alb_id {
+                                        return Ok(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: search YouTube Music Albums for "{album_hint or title} {artist}"
+    let q = match album_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(a) => format!("{a} {artist}"),
+        None => format!("{title} {artist}"),
+    };
+    if let Ok(results) = search(client, q.trim(), SearchFilter::Albums, lang, session).await {
+        if let Some(alb) = results.into_iter().find_map(|t| t.browse_id.filter(|b| b.starts_with("MPREb"))) {
+            return Ok(alb);
+        }
+    }
+
+    Err("Album not found for this track".into())
 }
 
 /// Builds a prioritized, ZERO-403 list of audio stream candidates respecting user's audio quality setting.
@@ -833,7 +1157,7 @@ pub async fn get_audio_candidates(
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("Error solicitando stream: {e}"))?;
+        .map_err(|e| format!("Failed to request audio stream: {e}"))?;
 
     if resp.status().is_success() {
         if let Ok(data) = resp.json::<Value>().await {
@@ -911,13 +1235,13 @@ pub async fn get_audio_candidates(
                     .pointer("/playabilityStatus/reason")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Pista no disponible");
-                return Err(format!("No se puede reproducir ({status}): {reason}"));
+                return Err(format!("Unplayable track ({status}): {reason}"));
             }
         }
     }
 
     if candidates.is_empty() {
-        return Err("No se encontró un stream reproducible para esta pista".into());
+        return Err("No playable stream found for this track".into());
     }
 
     Ok(candidates)
@@ -1044,7 +1368,7 @@ pub async fn get_up_next(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error obteniendo cola: {e}"))?;
+    .map_err(|e| format!("Failed to load queue: {e}"))?;
 
     if !resp.status().is_success() {
         return Ok(Vec::new());
@@ -1071,21 +1395,28 @@ pub async fn get_up_next(
                 continue;
             }
             let title = runs_text(r.get("title")).unwrap_or_default();
+            let long_parts = runs_parts(r.get("longBylineText"));
+            let (parsed_artist, parsed_album, _) = split_metadata_parts(&long_parts);
             let artist = runs_text(r.get("shortBylineText"))
-                .or_else(|| runs_text(r.get("longBylineText")))
-                .unwrap_or_else(|| "Artista desconocido".into());
+                .filter(|s| !s.is_empty())
+                .unwrap_or(parsed_artist);
             let duration_text = runs_text(r.get("lengthText")).unwrap_or_default();
             let duration_secs = parse_duration_text(&duration_text);
             let (thumb, hi_thumb) = extract_thumbnails(r.get("thumbnail"));
+            let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(r);
+            let artists = extract_artists_from_item(r);
             if !title.is_empty() {
                 tracks.push(Track {
                     video_id: vid.to_string(),
                     set_video_id: None,
                     browse_id: None,
                     item_kind: None,
+                    artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+                    album_browse_id,
+                    artists,
                     title,
                     artist,
-                    album: None,
+                    album: parsed_album,
                     duration_secs,
                     duration_text,
                     thumbnail_url: thumb,
@@ -1213,22 +1544,22 @@ pub async fn verify_account(
     .json(&body)
     .send()
     .await
-    .map_err(|e| format!("Error validando cuenta: {e}"))?;
+    .map_err(|e| format!("Failed to load account: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!("No se pudo verificar la sesión (HTTP {})", resp.status()));
+        return Err(format!("Could not verify session (HTTP {})", resp.status()));
     }
 
     let data: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Respuesta inválida al verificar cuenta: {e}"))?;
+        .map_err(|e| format!("Invalid account verification response: {e}"))?;
 
     let header = data
         .pointer("/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer")
-        .ok_or("No se detectó una cuenta activa de Google / YouTube Music.")?;
+        .ok_or("No active Google / YouTube Music account detected.")?;
 
-    let account_name = runs_text(header.get("accountName")).unwrap_or_else(|| "Usuario".into());
+    let account_name = runs_text(header.get("accountName")).unwrap_or_else(|| "User".into());
     let account_handle = runs_text(header.get("channelHandle"))
         .or_else(|| runs_text(header.get("email")))
         .unwrap_or_default();
@@ -1450,6 +1781,8 @@ fn extract_collection_header(
     title: &mut String,
     subtitle: &mut String,
     thumb: &mut String,
+    header_artist: &mut String,
+    header_artist_browse_id: &mut Option<String>,
 ) {
     match val {
         Value::Object(map) => {
@@ -1460,9 +1793,31 @@ fn extract_collection_header(
                 if title.is_empty() {
                     *title = runs_text(h.get("title")).unwrap_or_default();
                 }
+                let strap = runs_text(h.pointer("/straplineTextOne"));
+                let parts = runs_parts(h.get("subtitle"));
+                if header_artist.is_empty() {
+                    if let Some(ref s) = strap {
+                        if !s.trim().is_empty() {
+                            *header_artist = s.trim().to_string();
+                        }
+                    } else {
+                        let (parsed_artist, _, _) = split_metadata_parts(&parts);
+                        if !parsed_artist.is_empty() {
+                            *header_artist = parsed_artist;
+                        }
+                    }
+                }
+                if header_artist_browse_id.is_none() {
+                    if let Some(st) = h.pointer("/straplineTextOne") {
+                        find_browse_id_by_page_type(st, "MUSIC_PAGE_TYPE_ARTIST", "UC", header_artist_browse_id);
+                    }
+                    if header_artist_browse_id.is_none() {
+                        if let Some(sub) = h.get("subtitle") {
+                            find_browse_id_by_page_type(sub, "MUSIC_PAGE_TYPE_ARTIST", "UC", header_artist_browse_id);
+                        }
+                    }
+                }
                 if subtitle.is_empty() {
-                    let parts = runs_parts(h.get("subtitle"));
-                    let strap = runs_text(h.pointer("/straplineTextOne"));
                     let joined = parts.join(" • ");
                     *subtitle = match strap {
                         Some(s) if !joined.is_empty() => format!("{s} • {joined}"),
@@ -1480,24 +1835,28 @@ fn extract_collection_header(
                 return;
             }
             for v in map.values() {
-                extract_collection_header(v, title, subtitle, thumb);
+                extract_collection_header(v, title, subtitle, thumb, header_artist, header_artist_browse_id);
             }
         }
         Value::Array(arr) => {
             for v in arr {
-                extract_collection_header(v, title, subtitle, thumb);
+                extract_collection_header(v, title, subtitle, thumb, header_artist, header_artist_browse_id);
             }
         }
         _ => {}
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_tracks_recursive(
     val: &Value,
     tracks: &mut Vec<Track>,
     seen: &mut HashSet<String>,
     fallback_album: &str,
     fallback_thumb: &str,
+    fallback_artist: &str,
+    fallback_artist_browse_id: Option<&str>,
+    fallback_album_browse_id: Option<&str>,
 ) {
     match val {
         Value::Object(map) => {
@@ -1507,8 +1866,32 @@ fn collect_tracks_recursive(
                         t.thumbnail_url = fallback_thumb.to_string();
                         t.high_res_thumbnail_url = fallback_thumb.to_string();
                     }
+                    if (t.artist.is_empty()
+                        || t.artist.eq_ignore_ascii_case("artista")
+                        || t.artist.eq_ignore_ascii_case("artist")
+                        || t.artist.eq_ignore_ascii_case("artista desconocido"))
+                        && !fallback_artist.is_empty()
+                    {
+                        t.artist = fallback_artist.to_string();
+                    }
+                    if t.artist_browse_id.is_none() {
+                        if let Some(aid) = fallback_artist_browse_id {
+                            t.artist_browse_id = Some(aid.to_string());
+                        }
+                    }
+                    if t.artists.is_empty() && !t.artist.is_empty() {
+                        t.artists.push(ArtistRef {
+                            name: t.artist.clone(),
+                            browse_id: t.artist_browse_id.clone(),
+                        });
+                    }
                     if t.album.is_none() && !fallback_album.is_empty() {
                         t.album = Some(fallback_album.to_string());
+                    }
+                    if t.album_browse_id.is_none() {
+                        if let Some(albid) = fallback_album_browse_id {
+                            t.album_browse_id = Some(albid.to_string());
+                        }
                     }
                     if seen.insert(t.video_id.clone()) {
                         tracks.push(t);
@@ -1517,12 +1900,30 @@ fn collect_tracks_recursive(
                 return;
             }
             for v in map.values() {
-                collect_tracks_recursive(v, tracks, seen, fallback_album, fallback_thumb);
+                collect_tracks_recursive(
+                    v,
+                    tracks,
+                    seen,
+                    fallback_album,
+                    fallback_thumb,
+                    fallback_artist,
+                    fallback_artist_browse_id,
+                    fallback_album_browse_id,
+                );
             }
         }
         Value::Array(arr) => {
             for v in arr {
-                collect_tracks_recursive(v, tracks, seen, fallback_album, fallback_thumb);
+                collect_tracks_recursive(
+                    v,
+                    tracks,
+                    seen,
+                    fallback_album,
+                    fallback_thumb,
+                    fallback_artist,
+                    fallback_artist_browse_id,
+                    fallback_album_browse_id,
+                );
             }
         }
         _ => {}
@@ -1571,6 +1972,8 @@ fn parse_two_row_media_item(item: &Value) -> Option<MediaItem> {
     let duration_secs = parse_duration_text(&duration_text);
     let (thumbnail_url, high_res_thumbnail_url) =
         extract_thumbnails(item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail"));
+    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(item);
+    let artists = extract_artists_from_item(item);
 
     // Check if it has a direct watchEndpoint videoId (song/video)
     if let Some(vid) = item
@@ -1581,6 +1984,9 @@ fn parse_two_row_media_item(item: &Value) -> Option<MediaItem> {
             kind: "track".into(),
             video_id: vid.to_string(),
             browse_id: String::new(),
+            artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+            album_browse_id,
+            artists,
             title,
             subtitle,
             artist,
@@ -1613,6 +2019,9 @@ fn parse_two_row_media_item(item: &Value) -> Option<MediaItem> {
             kind: kind.into(),
             video_id: String::new(),
             browse_id: bid.to_string(),
+            artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+            album_browse_id: if kind == "album" { Some(bid.to_string()) } else { album_browse_id },
+            artists,
             title,
             subtitle,
             artist,
@@ -1633,6 +2042,9 @@ fn parse_two_row_media_item(item: &Value) -> Option<MediaItem> {
             kind: "track".into(),
             video_id: vid.to_string(),
             browse_id: String::new(),
+            artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+            album_browse_id,
+            artists,
             title,
             subtitle,
             artist,
@@ -1661,12 +2073,17 @@ fn parse_card_shelf(card: &Value) -> Option<Track> {
     let duration_secs = parse_duration_text(&duration_text);
     let (thumbnail_url, high_res_thumbnail_url) =
         extract_thumbnails(card.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
+    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(card);
+    let artists = extract_artists_from_item(card);
 
     Some(Track {
         video_id,
         set_video_id: None,
         browse_id: None,
         item_kind: None,
+        artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+        album_browse_id,
+        artists,
         title,
         artist,
         album,
@@ -1715,11 +2132,17 @@ fn parse_browsable_search_item(item: &Value) -> Option<Track> {
     let (thumbnail_url, high_res_thumbnail_url) =
         extract_thumbnails(item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
 
+    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(item);
+    let artists = extract_artists_from_item(item);
+
     Some(Track {
         video_id: String::new(),
         set_video_id: None,
-        browse_id: Some(browse_id),
+        browse_id: Some(browse_id.clone()),
         item_kind: Some(kind.to_string()),
+        artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+        album_browse_id: if kind == "album" { Some(browse_id) } else { album_browse_id },
+        artists,
         title,
         artist,
         album: None,
@@ -1774,12 +2197,17 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     let duration_secs = parse_duration_text(&duration_text);
     let (thumbnail_url, high_res_thumbnail_url) =
         extract_thumbnails(item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
+    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(item);
+    let artists = extract_artists_from_item(item);
 
     Some(Track {
         video_id,
         set_video_id,
         browse_id: None,
         item_kind: None,
+        artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+        album_browse_id,
+        artists,
         title,
         artist,
         album,
@@ -1792,25 +2220,153 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
 }
 
 fn extract_remove_set_video_id(item: &Value) -> Option<String> {
-    let menu_items = item.pointer("/menu/menuRenderer/items")?.as_array()?;
-    for mi in menu_items {
-        let Some(actions) = mi
-            .pointer("/menuServiceItemRenderer/serviceEndpoint/playlistEditEndpoint/actions")
-            .and_then(|v| v.as_array())
-        else {
-            continue;
-        };
-        for act in actions {
-            if act.get("action").and_then(|v| v.as_str()) == Some("ACTION_REMOVE_VIDEO") {
-                if let Some(svid) = act.get("setVideoId").and_then(|v| v.as_str()) {
+    let menu = item.pointer("/menu/menuRenderer/items")?;
+    let mut found = None;
+    find_remove_set_video_id_recursive(menu, &mut found);
+    found
+}
+
+fn find_remove_set_video_id_recursive(val: &Value, out: &mut Option<String>) {
+    if out.is_some() {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if map.get("action").and_then(|v| v.as_str()) == Some("ACTION_REMOVE_VIDEO") {
+                if let Some(svid) = map.get("setVideoId").and_then(|v| v.as_str()) {
                     if !svid.is_empty() {
-                        return Some(svid.to_string());
+                        *out = Some(svid.to_string());
+                        return;
                     }
                 }
             }
+            for v in map.values() {
+                find_remove_set_video_id_recursive(v, out);
+                if out.is_some() {
+                    return;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                find_remove_set_video_id_recursive(v, out);
+                if out.is_some() {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts ALL individual collaborating artists `(name, browse_id)` from an InnerTube item's metadata runs.
+fn extract_artists_from_item(item: &Value) -> Vec<ArtistRef> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for key in ["flexColumns", "subtitle", "longBylineText", "shortBylineText"] {
+        if let Some(sub) = item.get(key) {
+            collect_artist_runs_recursive(sub, &mut out, &mut seen);
         }
     }
-    None
+    out
+}
+
+fn collect_artist_runs_recursive(val: &Value, out: &mut Vec<ArtistRef>, seen: &mut HashSet<String>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(|v| v.as_str()) {
+                if let Some(be) = val.pointer("/navigationEndpoint/browseEndpoint") {
+                    if let Some(bid) = be.get("browseId").and_then(|v| v.as_str()) {
+                        let pt = be
+                            .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if pt == "MUSIC_PAGE_TYPE_ARTIST" || bid.starts_with("UC") {
+                            let clean = text.trim();
+                            if !clean.is_empty() && seen.insert(bid.to_string()) {
+                                out.push(ArtistRef {
+                                    name: clean.to_string(),
+                                    browse_id: Some(bid.to_string()),
+                                });
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_artist_runs_recursive(v, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_artist_runs_recursive(v, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extracts `(artist_browse_id, album_browse_id)` from any InnerTube item's text runs and context menu.
+fn extract_artist_and_album_browse_ids(item: &Value) -> (Option<String>, Option<String>) {
+    let mut artist_id = None;
+    let mut album_id = None;
+    for key in ["flexColumns", "subtitle", "longBylineText", "shortBylineText", "menu"] {
+        if let Some(sub) = item.get(key) {
+            if artist_id.is_none() {
+                find_browse_id_by_page_type(sub, "MUSIC_PAGE_TYPE_ARTIST", "UC", &mut artist_id);
+            }
+            if album_id.is_none() {
+                find_browse_id_by_page_type(sub, "MUSIC_PAGE_TYPE_ALBUM", "MPREb", &mut album_id);
+            }
+            if artist_id.is_some() && album_id.is_some() {
+                break;
+            }
+        }
+    }
+    (artist_id, album_id)
+}
+
+fn find_browse_id_by_page_type(
+    val: &Value,
+    expected_page_type: &str,
+    prefix_hint: &str,
+    out: &mut Option<String>,
+) {
+    if out.is_some() {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if let Some(be) = map.get("browseEndpoint") {
+                if let Some(bid) = be.get("browseId").and_then(|v| v.as_str()) {
+                    let pt = be
+                        .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if pt == expected_page_type || (!prefix_hint.is_empty() && bid.starts_with(prefix_hint)) {
+                        *out = Some(bid.to_string());
+                        return;
+                    }
+                }
+            }
+            for v in map.values() {
+                find_browse_id_by_page_type(v, expected_page_type, prefix_hint, out);
+                if out.is_some() {
+                    return;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                find_browse_id_by_page_type(v, expected_page_type, prefix_hint, out);
+                if out.is_some() {
+                    return;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn runs_text(val: Option<&Value>) -> Option<String> {
@@ -1861,8 +2417,24 @@ fn split_metadata_parts(parts: &[String]) -> (String, Option<String>, String) {
         let lower = trimmed.to_lowercase();
         if matches!(
             lower.as_str(),
-            "song" | "canción" | "música" | "video" | "vídeo" | "single" | "sencillo" | "ep"
+            "song"
+                | "canción"
+                | "música"
+                | "video"
+                | "vídeo"
+                | "single"
+                | "sencillo"
+                | "ep"
+                | "album"
+                | "álbum"
+                | "artist"
+                | "artista"
+                | "playlist"
         ) {
+            continue;
+        }
+        // Ignore standalone release years like "2024" when parsing artist/album metadata
+        if trimmed.len() == 4 && trimmed.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
         if is_duration_like(trimmed) {
@@ -1871,20 +2443,21 @@ fn split_metadata_parts(parts: &[String]) -> (String, Option<String>, String) {
         }
         if lower.contains("plays")
             || lower.contains("reproducciones")
+            || lower.contains("reproduções")
             || lower.contains("views")
             || lower.contains("vistas")
             || lower.contains("visualizaciones")
             || lower.contains("visualizações")
+            || lower.contains("monthly audience")
+            || lower.contains("oyentes")
+            || lower.contains("ouvintes")
         {
             continue;
         }
         filtered.push(trimmed.to_string());
     }
 
-    let artist = filtered
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "Artista".into());
+    let artist = filtered.first().cloned().unwrap_or_default();
     let album = filtered.get(1).cloned();
     (artist, album, duration)
 }

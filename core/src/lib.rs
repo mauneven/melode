@@ -119,7 +119,7 @@ fn ffi_guard<T: Serialize, F: FnOnce() -> Result<T, String> + std::panic::Unwind
 ) -> *mut c_char {
     match std::panic::catch_unwind(f) {
         Ok(res) => to_c_json(res),
-        Err(_) => to_c_json::<T>(Err("Error interno inesperado en el motor de audio".into())),
+        Err(_) => to_c_json::<T>(Err("Unexpected internal error in audio engine".into())),
     }
 }
 
@@ -164,7 +164,7 @@ pub unsafe extern "C" fn melos_set_settings(json_ptr: *const c_char) -> *mut c_c
             }
             Ok(s)
         }
-        Err(e) => Err(format!("Configuración inválida: {e}")),
+        Err(e) => Err(format!("Invalid settings: {e}")),
     })
 }
 
@@ -251,6 +251,55 @@ pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut 
         c.rt.block_on(innertube::get_collection(
             &c.client,
             &bid,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_get_artist(
+    browse_id: *const c_char,
+    fallback_name: *const c_char,
+) -> *mut c_char {
+    let bid = from_c_str(browse_id);
+    let name = from_c_str(fallback_name);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::get_artist(
+            &c.client,
+            &bid,
+            &name,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_resolve_album(
+    video_id: *const c_char,
+    title: *const c_char,
+    artist: *const c_char,
+    album_hint: *const c_char,
+) -> *mut c_char {
+    let vid = from_c_str(video_id);
+    let t = from_c_str(title);
+    let a = from_c_str(artist);
+    let alb = from_c_str(album_hint);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        let alb_opt = if alb.is_empty() { None } else { Some(alb.as_str()) };
+        c.rt.block_on(innertube::resolve_album_browse_id(
+            &c.client,
+            &vid,
+            &t,
+            &a,
+            alb_opt,
             &settings.language,
             sess.as_ref(),
         ))
@@ -583,7 +632,7 @@ mod tests {
         assert_eq!(parse_duration_text("invalid"), 0.0);
 
         let def = AppSettings::default();
-        assert_eq!(def.language, "es");
+        assert_eq!(def.language, "en");
         assert_eq!(def.audio_quality, "max");
         assert_eq!(def.sidebar_width, 392.0);
 
@@ -692,6 +741,20 @@ mod tests {
         });
         engine.clear_preload();
         assert!(!engine.has_preloaded("vid_b", "high"));
+    }
+
+    #[test]
+    fn unit_youtube_hl_resolves_all_20_store_languages() {
+        let expected = [
+            ("en", "en"), ("es", "es"), ("pt", "pt"), ("zh-CN", "zh-CN"), ("zh-TW", "zh-TW"),
+            ("zh-Hans-CN", "zh-CN"), ("zh-HK", "zh-TW"), ("fr-FR", "fr"), ("de", "de"),
+            ("it", "it"), ("ja-JP", "ja"), ("ko-KR", "ko"), ("ru", "ru"), ("ar-SA", "ar"),
+            ("hi-IN", "hi"), ("tr", "tr"), ("pl", "pl"), ("nl", "nl"), ("id", "id"),
+            ("vi", "vi"), ("th", "th"), ("uk", "uk"), ("unknown-xx", "en"),
+        ];
+        for (input, want) in expected {
+            assert_eq!(innertube::resolve_youtube_hl(input), want, "input={input}");
+        }
     }
 
     #[test]

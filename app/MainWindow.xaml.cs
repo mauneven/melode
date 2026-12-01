@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Ellipse = Microsoft.UI.Xaml.Shapes.Ellipse;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -17,6 +18,7 @@ using System.Text.Json.Serialization;
 using Windows.Graphics;
 using Windows.Media;
 using Windows.Storage.Streams;
+using Windows.UI.Text;
 using WinRT.Interop;
 
 namespace Melos;
@@ -37,6 +39,8 @@ public sealed partial class MainWindow : Window
     private bool _initialized;
     private string _playbackStatus = "stopped";
     private double _durationSecs;
+    private double _restoredPendingSeekSecs;
+    private DateTime _lastStateSaveAt = DateTime.MinValue;
     private string _currentSearchQuery = string.Empty;
     private string _currentSearchFilter = "songs";
     private string _activePage = "home";
@@ -58,6 +62,8 @@ public sealed partial class MainWindow : Window
     private bool _premiumEndedHandled;
     private string? _premiumActiveVideoId;
     private string _lastLoggedAfmt = string.Empty;
+    private string _currentQualityLabel = string.Empty;
+    private bool _suppressNextSuggestSubmit;
     private double _premiumLastPos;
     private long _premiumLastTick;
     private long _playGeneration;
@@ -70,11 +76,18 @@ public sealed partial class MainWindow : Window
     private string? _preloadedCoverUrl;
     private bool _dialogOpen;
 
-    // Instant live search debounce
+    // Instant live search debounce + zero-duplicate cache
     private CancellationTokenSource? _suggestCts;
+    private string _lastSuggestQuery = string.Empty;
+    private List<TrackDto>? _lastSuggestTracks;
+    private string _activeSearchKey = string.Empty;
+    private DateTime _activeSearchAt = DateTime.MinValue;
+    private string _cachedSearchKey = string.Empty;
+    private List<TrackDto>? _cachedSearchTracks;
+    private DateTime _cachedSearchAt = DateTime.MinValue;
 
     // Cached feeds & settings
-    private AppSettingsDto _settings = new("es", "max", 392.0, true);
+    private AppSettingsDto _settings = new("en", "max", 392.0, true);
     private List<ShelfDto>? _homeCache;
     private ExploreDataDto? _exploreCache;
     private LibraryDataDto? _libraryCache;
@@ -92,6 +105,7 @@ public sealed partial class MainWindow : Window
     private Storyboard? _pageTitleStoryboard;
     private Storyboard? _sidebarStageStoryboard;
     private Storyboard? _subBarStoryboard;
+    private Storyboard? _toastStoryboard;
     private PageTransitionKind? _overrideNextNavTransition;
 
     private enum PageTransitionKind
@@ -122,15 +136,25 @@ public sealed partial class MainWindow : Window
     private DateTime _lastPlayedAt = DateTime.MinValue;
     private string? _activeCollectionBrowseId;
     private CollectionDetailDto? _activeCollection;
+    private readonly Dictionary<string, List<(string Key, DateTime ExpiresAt)>> _recentlyRemovedFromPlaylist = new();
     private bool _queueRenderPending;
     private bool _suppressQueueSync;
     private readonly List<QueueRowVisual> _queueRows = new();
+    private readonly List<RenderedTrackRowVisual> _renderedTrackRows = new();
+    private bool _autoRadioLoading;
+    private DateTime _lastMetaLinkClickAt = DateTime.MinValue;
     private int _dragIndex = -1;
     private int _dragCurrentSlot = -1;
     private bool _dragMoved;
     private double _dragStartY;
     private double _dragRowStride = 58.0;
     private Border? _dragElement;
+
+    private sealed record RenderedTrackRowVisual(
+        string VideoId,
+        TextBlock TitleText,
+        Grid EqualizerHost,
+        Storyboard EqualizerStoryboard);
 
     private sealed record QueueRowVisual(
         TrackDto Track,
@@ -198,25 +222,25 @@ public sealed partial class MainWindow : Window
         this.InitializeComponent();
 
         // 0. Build native full-width sliding FluentTabBars
-        ModeCoverItem = PlayerModeBar.AddTab("Reproductor", "\uE93C", isSelected: true);
-        ModeLyricsItem = PlayerModeBar.AddTab("Letras", "\uE8D2");
-        ModeQueueItem = PlayerModeBar.AddTab("Cola", "\uE90B");
+        ModeCoverItem = PlayerModeBar.AddTab("Player", "\uE93C", isSelected: true);
+        ModeLyricsItem = PlayerModeBar.AddTab("Lyrics", "\uE8D2");
+        ModeQueueItem = PlayerModeBar.AddTab("Queue", "\uE90B");
         PlayerModeBar.SelectionChanged += PlayerModeBar_SelectionChanged;
 
-        NavHomeItem = MainNavBar.AddTab("Inicio", "\uE80F", isSelected: true);
-        NavExploreItem = MainNavBar.AddTab("Explorar", "\uE774");
-        NavLibraryItem = MainNavBar.AddTab("Biblioteca", "\uE8F1");
+        NavHomeItem = MainNavBar.AddTab("Home", "\uE80F", isSelected: true);
+        NavExploreItem = MainNavBar.AddTab("Explore", "\uE774");
+        NavLibraryItem = MainNavBar.AddTab("Library", "\uE8F1");
         MainNavBar.SelectionChanged += MainNavBar_SelectionChanged;
 
-        FilterSongs = SearchFilterBar.AddTab("Canciones", tag: "songs", isSelected: true);
-        FilterAll = SearchFilterBar.AddTab("Todo", tag: "all");
-        FilterAlbums = SearchFilterBar.AddTab("Álbumes", tag: "albums");
+        FilterSongs = SearchFilterBar.AddTab("Songs", tag: "songs", isSelected: true);
+        FilterAll = SearchFilterBar.AddTab("All", tag: "all");
+        FilterAlbums = SearchFilterBar.AddTab("Albums", tag: "albums");
         FilterPlaylists = SearchFilterBar.AddTab("Playlists", tag: "playlists");
         SearchFilterBar.SelectionChanged += SearchFilterBar_SelectionChanged;
 
         LibPlaylistsItem = LibrarySubBar.AddTab("Playlists", isSelected: true);
-        LibAlbumsItem = LibrarySubBar.AddTab("Álbumes");
-        LibLikedItem = LibrarySubBar.AddTab("Me gusta");
+        LibAlbumsItem = LibrarySubBar.AddTab("Albums");
+        LibLikedItem = LibrarySubBar.AddTab("Liked songs");
         LibrarySubBar.SelectionChanged += LibrarySubBar_SelectionChanged;
 
         // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar + DPI-Aware Window Size + App Icon
@@ -232,6 +256,15 @@ public sealed partial class MainWindow : Window
         int initWinW = Math.Min((int)Math.Round(1340 * dpiScale), (int)(workArea.Width * 0.92));
         int initWinH = Math.Min((int)Math.Round(840 * dpiScale), (int)(workArea.Height * 0.92));
         AppWindow.Resize(new SizeInt32(Math.Max(640, initWinW), Math.Max(520, initWinH)));
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = (int)Math.Round(420 * dpiScale);
+                presenter.PreferredMinimumHeight = (int)Math.Round(580 * dpiScale);
+            }
+        }
+        catch { }
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Melos.ico");
         if (File.Exists(iconPath))
         {
@@ -239,9 +272,19 @@ public sealed partial class MainWindow : Window
             ApplyNativeWindowIcon(mainHwnd, iconPath);
         }
 
-        // 2. Initialize Rust Core Engine + Settings
+        // 2. Initialize Rust Core Engine + Settings (auto-detect Windows language on first launch)
         CoreBridge.Init();
+        var settingsFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Melos",
+            "settings.json");
+        bool isFirstLaunch = !File.Exists(settingsFile);
         _settings = CoreBridge.GetSettings();
+        if (isFirstLaunch)
+        {
+            var detected = L10n.DetectSystemLanguage();
+            _settings = CoreBridge.SaveSettings(_settings with { Language = detected });
+        }
         L10n.Lang = _settings.Language;
 
         // Apply saved sidebar width cleanly
@@ -265,7 +308,11 @@ public sealed partial class MainWindow : Window
         Activated += (_, _) => _wheelRouter?.AttachToWindowTree();
         if (Content is FrameworkElement rootFe)
         {
-            rootFe.Loaded += (_, _) => _wheelRouter?.AttachToWindowTree();
+            rootFe.Loaded += (_, _) =>
+            {
+                _wheelRouter?.AttachToWindowTree();
+                MainContentScroll.Focus(FocusState.Programmatic);
+            };
         }
 
         // Set horizontal resize cursor on splitter
@@ -286,7 +333,7 @@ public sealed partial class MainWindow : Window
         UpdateAccountUi();
         _ = LoadHomeAsync();
 
-        // Native Windows 11 system tray icon (stays in notification area & supports close-to-tray)
+        // Native Windows 11 system tray icon (stays in notification area, supports close-to-tray + min window size)
         _trayIcon = new SystemTrayIcon(
             mainHwnd,
             iconPath,
@@ -295,7 +342,12 @@ public sealed partial class MainWindow : Window
             onPlayPause: () => DispatcherQueue.TryEnqueue(TogglePlayPauseFromTray),
             onPrev: () => DispatcherQueue.TryEnqueue(PlayPrevTrack),
             onNext: () => DispatcherQueue.TryEnqueue(PlayNextTrack),
-            onExit: () => DispatcherQueue.TryEnqueue(ExitApplication));
+            onExit: () => DispatcherQueue.TryEnqueue(ExitApplication),
+            minWidthDip: 420,
+            minHeightDip: 580);
+
+        // Restore last saved queue, active track, exact playback second, volume, shuffle & repeat!
+        RestoreSavedPlaybackState();
 
         // Lightweight 10 Hz timer (local Stopwatch interpolation for Premium push audio; Rust poll only when active)
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -359,7 +411,7 @@ public sealed partial class MainWindow : Window
     {
         if (_playbackStatus == "playing") PauseCurrent();
         else if (_playbackStatus == "paused") ResumeCurrent();
-        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false);
+        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
     }
 
     private void ExitApplication()
@@ -368,11 +420,125 @@ public sealed partial class MainWindow : Window
         ShutdownApplication();
     }
 
+    private void SavePlaybackSession()
+    {
+        try
+        {
+            double pos = _currentTrack is not null ? Math.Max(0, SeekSlider.Value) : 0;
+            if (_playbackStatus == "stopped" && _restoredPendingSeekSecs > 0 && pos <= 0.1)
+                pos = _restoredPendingSeekSecs;
+
+            var snapshot = new SavedPlaybackStateDto(
+                _queue.ToList(),
+                _queueIndex,
+                _currentTrack,
+                pos,
+                _durationSecs,
+                _volume,
+                _isMuted,
+                _shuffle,
+                _repeatMode);
+            PlaybackStateStore.Save(snapshot);
+            _lastStateSaveAt = DateTime.UtcNow;
+        }
+        catch { }
+    }
+
+    private void RestoreSavedPlaybackState()
+    {
+        try
+        {
+            var saved = PlaybackStateStore.Load();
+            if (saved is null) return;
+
+            // 1. Restore volume & mute
+            _volume = Math.Clamp(saved.Volume, 0, 100);
+            _isMuted = saved.IsMuted;
+            VolumeSlider.Value = _volume;
+            VolumePercentText.Text = _isMuted ? "0%" : $"{(int)Math.Round(_volume)}%";
+            VolumeIcon.Glyph = _isMuted ? "\uE74F" : "\uE767";
+            CoreBridge.SetVolume(_isMuted ? 0f : (float)(_volume / 100.0));
+
+            // 2. Restore shuffle & repeat
+            _shuffle = saved.Shuffle;
+            ShuffleButton.IsChecked = _shuffle;
+            _repeatMode = saved.RepeatMode is >= 0 and <= 2 ? saved.RepeatMode : 0;
+            RepeatButton.IsChecked = _repeatMode > 0;
+            RepeatIcon.Glyph = _repeatMode == 2 ? "\uE8ED" : "\uE8EE";
+            UpdateRepeatTooltip();
+
+            // 3. Restore queue & active track in paused/ready state at the exact saved second
+            if (saved.Queue.Count > 0)
+            {
+                _suppressQueueSync = true;
+                try
+                {
+                    _queue.Clear();
+                    foreach (var t in saved.Queue)
+                        _queue.Add(t);
+                }
+                finally
+                {
+                    _suppressQueueSync = false;
+                }
+            }
+
+            if (saved.CurrentTrack is not null)
+            {
+                var track = saved.CurrentTrack;
+                _currentTrack = track;
+                _queueIndex = saved.QueueIndex;
+                _durationSecs = saved.DurationSecs > 0 ? saved.DurationSecs : (track.DurationSecs > 0 ? track.DurationSecs : 1);
+                double pos = Math.Clamp(saved.PositionSecs, 0, Math.Max(0, _durationSecs - 1));
+                _restoredPendingSeekSecs = pos;
+                _playbackStatus = "stopped";
+
+                TrackTitleText.Text = track.Title ?? "";
+                PopulateTrackArtistsPanel(track);
+                CompactTitleText.Text = track.Title ?? "";
+                CompactArtistText.Text = track.Artist ?? "";
+                LyricsMiniTitle.Text = track.Title ?? "";
+                LyricsMiniArtist.Text = track.Artist ?? "";
+
+                SeekSlider.Maximum = Math.Max(1, _durationSecs);
+                SeekSlider.Value = pos;
+                CurrentTimeText.Text = FormatTime(pos);
+                TotalTimeText.Text = !string.IsNullOrEmpty(track.DurationText) ? track.DurationText : FormatTime(_durationSecs);
+                CompactProgressBar.Value = _durationSecs > 0 ? (pos / _durationSecs) * 100.0 : 0;
+
+                var coverUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
+                    ? track.HighResThumbnailUrl
+                    : track.ThumbnailUrl;
+                if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
+                {
+                    var bmp = new BitmapImage(coverUri);
+                    CoverImage.Source = bmp;
+                    CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
+                    LyricsMiniCover.Source = bmp;
+                    CompactCoverImage.Source = bmp;
+                    CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
+                }
+
+                UpdateSmtcMetadata(track);
+                UpdateSmtcStatus("paused");
+                SyncQueueIndexAndRender();
+                _ = LoadLyricsForTrackAsync(track, _playGeneration);
+            }
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"RestoreSavedPlaybackState error: {ex.Message}");
+        }
+    }
+
     private void ShutdownApplication()
     {
         if (_shuttingDown) return;
         _shuttingDown = true;
         _isExplicitExit = true;
+
+        // Persist queue, active song, exact second, and volume before hiding/exiting!
+        SavePlaybackSession();
 
         // Hide the native HWND immediately BEFORE tearing down XAML/Mica or stopping audio
         // so the window vanishes cleanly in a single frame with ZERO white flash.
@@ -443,10 +609,37 @@ public sealed partial class MainWindow : Window
             MainContentBorder.CornerRadius = new CornerRadius(0);
             MainContentBorder.BorderThickness = new Thickness(0, 1, 0, 0);
             MainContentBorder.Padding = new Thickness(14, 10, 10, 10);
-            TopTitleBarGrid.Padding = new Thickness(10, 0, 144, 0);
             AccountLabel.Visibility = Visibility.Collapsed;
             AccountButton.Padding = new Thickness(4);
-            SearchBox.Width = Math.Clamp(width - 210, 130, 320);
+
+            // Narrow vertical view (< 620px): dedicate Row 0 to a wide-open draggable titlebar + Account/Settings,
+            // and place SearchBox cleanly full-width on Row 1 so you can ALWAYS grab & move the window!
+            if (width < 620)
+            {
+                TopTitleBarRow0.Height = new GridLength(46);
+                TopTitleBarGrid.Padding = new Thickness(10, 0, 144, 0);
+                CompactTitleBarBrandText.Visibility = Visibility.Visible;
+
+                Grid.SetRow(SearchBox, 1);
+                Grid.SetColumn(SearchBox, 0);
+                Grid.SetColumnSpan(SearchBox, 4);
+                SearchBox.Width = double.NaN;
+                SearchBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+                SearchBox.Margin = new Thickness(0, 2, -134, 8);
+            }
+            else
+            {
+                TopTitleBarRow0.Height = new GridLength(52);
+                TopTitleBarGrid.Padding = new Thickness(10, 0, 144, 0);
+                CompactTitleBarBrandText.Visibility = Visibility.Collapsed;
+
+                Grid.SetRow(SearchBox, 0);
+                Grid.SetColumn(SearchBox, 1);
+                Grid.SetColumnSpan(SearchBox, 1);
+                SearchBox.HorizontalAlignment = HorizontalAlignment.Right;
+                SearchBox.Margin = new Thickness(0);
+                SearchBox.Width = Math.Clamp(width - 310, 160, 320);
+            }
 
             Grid.SetRow(MainNavBar, 1);
             MainNavBar.HorizontalAlignment = HorizontalAlignment.Left;
@@ -460,12 +653,12 @@ public sealed partial class MainWindow : Window
             CompactClosePlayerButton.Visibility = Visibility.Collapsed;
             LeftSidebarGrid.Visibility = Visibility.Visible;
             RightWorkspaceGrid.Visibility = Visibility.Visible;
-            LeftSidebarGrid.Padding = new Thickness(12, 0, 6, 12);
+            LeftSidebarGrid.Padding = new Thickness(12, 0, 6, 14);
             Grid.SetRow(PlayerModeBar, 0);
             PlayerModeBar.Margin = new Thickness(0);
             SetTitleBar(TitleBarDragRegion);
 
-            // Minimum 328px guarantees "Reproductor | Letras | Cola" NEVER clips!
+            // Minimum 328px guarantees "Player | Lyrics | Queue" NEVER clips!
             double sideW = Math.Clamp(width * 0.36, 328.0, 356.0);
             SidebarColumn.Width = new GridLength(sideW);
             SplitterColumn.Width = new GridLength(6);
@@ -476,11 +669,18 @@ public sealed partial class MainWindow : Window
             MainContentBorder.CornerRadius = new CornerRadius(8, 0, 0, 0);
             MainContentBorder.BorderThickness = new Thickness(1, 1, 0, 0);
             MainContentBorder.Padding = new Thickness(18, 12, 12, 12);
+            TopTitleBarRow0.Height = new GridLength(52);
             TopTitleBarGrid.Padding = new Thickness(8, 0, 144, 0);
+            CompactTitleBarBrandText.Visibility = Visibility.Collapsed;
             AccountLabel.Visibility = Visibility.Collapsed;
             AccountButton.Padding = new Thickness(4);
             double rightW = width - sideW - 6;
-            SearchBox.Width = Math.Clamp(rightW - 210, 150, 280);
+            Grid.SetRow(SearchBox, 0);
+            Grid.SetColumn(SearchBox, 1);
+            Grid.SetColumnSpan(SearchBox, 1);
+            SearchBox.HorizontalAlignment = HorizontalAlignment.Right;
+            SearchBox.Margin = new Thickness(0);
+            SearchBox.Width = Math.Clamp(rightW - 292, 130, 280);
 
             Grid.SetRow(MainNavBar, 1);
             MainNavBar.HorizontalAlignment = HorizontalAlignment.Left;
@@ -494,7 +694,7 @@ public sealed partial class MainWindow : Window
             CompactClosePlayerButton.Visibility = Visibility.Collapsed;
             LeftSidebarGrid.Visibility = Visibility.Visible;
             RightWorkspaceGrid.Visibility = Visibility.Visible;
-            LeftSidebarGrid.Padding = new Thickness(14, 0, 8, 12);
+            LeftSidebarGrid.Padding = new Thickness(14, 0, 8, 14);
             Grid.SetRow(PlayerModeBar, 0);
             PlayerModeBar.Margin = new Thickness(0);
             SetTitleBar(TitleBarDragRegion);
@@ -513,11 +713,18 @@ public sealed partial class MainWindow : Window
             MainContentBorder.CornerRadius = new CornerRadius(8, 0, 0, 0);
             MainContentBorder.BorderThickness = new Thickness(1, 1, 0, 0);
             MainContentBorder.Padding = new Thickness(28, 16, 20, 16);
+            TopTitleBarRow0.Height = new GridLength(52);
             TopTitleBarGrid.Padding = new Thickness(8, 0, 148, 0);
+            CompactTitleBarBrandText.Visibility = Visibility.Collapsed;
             AccountLabel.Visibility = Visibility.Visible;
             AccountButton.Padding = new Thickness(6, 4, 12, 4);
             double rightW = width - SidebarColumn.Width.Value - 8;
-            SearchBox.Width = Math.Clamp(rightW - 310, 200, 340);
+            Grid.SetRow(SearchBox, 0);
+            Grid.SetColumn(SearchBox, 1);
+            Grid.SetColumnSpan(SearchBox, 1);
+            SearchBox.HorizontalAlignment = HorizontalAlignment.Right;
+            SearchBox.Margin = new Thickness(0);
+            SearchBox.Width = Math.Clamp(rightW - 360, 180, 340);
 
             Grid.SetRow(MainNavBar, 0);
             MainNavBar.HorizontalAlignment = HorizontalAlignment.Right;
@@ -561,6 +768,9 @@ public sealed partial class MainWindow : Window
         CoverAnimatedHost.Height = size;
         CoverBorder.Width = size;
         CoverBorder.Height = size;
+        SeekBarHost.Width = size;
+        VolumeBarHost.Width = Math.Max(168.0, size - 16.0);
+        TrackMetaAnimatedHost.MaxWidth = size + 16.0;
     }
 
     private void SidebarSplitter_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -632,16 +842,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task ClearPremiumWebAudioSessionAsync()
+    {
+        _premiumActiveVideoId = null;
+        if (_premiumWindow is not null)
+        {
+            await _premiumWindow.ClearYouTubeSessionAsync();
+        }
+    }
+
     // ==================== LOCALIZATION (ES / EN / PT) ====================
     private void ApplyLocalization()
     {
+        RootGrid.FlowDirection = L10n.IsRtl() ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         ModeCoverItem.Text = L10n.Get("player");
         ModeLyricsItem.Text = L10n.Get("lyrics");
         ModeQueueItem.Text = L10n.Get("queue");
         NavHomeItem.Text = L10n.Get("home");
         NavExploreItem.Text = L10n.Get("explore");
         NavLibraryItem.Text = L10n.Get("library");
-        SettingsNavLabel.Text = L10n.Get("settings");
+        ToolTipService.SetToolTip(SettingsNavButton, L10n.Get("settings"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(SettingsNavButton, L10n.Get("settings"));
+        ToolTipService.SetToolTip(CoverBorder, L10n.Get("track_info_tooltip"));
         SearchBox.PlaceholderText = L10n.Get("search_placeholder");
 
         FilterSongs.Text = L10n.Get("filter_songs");
@@ -652,6 +874,7 @@ public sealed partial class MainWindow : Window
         LibPlaylistsItem.Text = L10n.Get("playlists");
         LibAlbumsItem.Text = L10n.Get("albums");
         LibLikedItem.Text = L10n.Get("liked_songs");
+        LibraryNewPlaylistLabel.Text = L10n.Get("new_playlist");
 
         ToolTipService.SetToolTip(ShuffleButton, L10n.Get("shuffle"));
         ToolTipService.SetToolTip(PrevButton, L10n.Get("prev"));
@@ -669,7 +892,7 @@ public sealed partial class MainWindow : Window
         if (_currentTrack is null)
         {
             TrackTitleText.Text = L10n.Get("not_playing");
-            TrackArtistText.Text = L10n.Get("select_song");
+            PopulateTrackArtistsPanel(null);
             CompactTitleText.Text = L10n.Get("not_playing");
             CompactArtistText.Text = L10n.Get("select_song");
             LyricsMiniTitle.Text = L10n.Get("lyrics");
@@ -864,6 +1087,12 @@ public sealed partial class MainWindow : Window
     // ==================== ZERO-FREEZE PUSH UPDATES + 10 HZ LOCAL INTERPOLATION ====================
     private void OnPremiumStateReceived(PremiumAudioStateDto st)
     {
+        if (st.Status == "__diag__")
+        {
+            AudioQualityHelper.LogDiagnostic($"PremiumAudioFormats [{st.VideoId}] {st.Afmt}");
+            return;
+        }
+
         if (!_usePremiumWebAudio || _currentTrack is null) return;
         // STRICT TRACK SYNC: Ignore any event that doesn't match the exact song currently on screen!
         if (string.IsNullOrEmpty(st.VideoId) || st.VideoId != _currentTrack.VideoId) return;
@@ -884,10 +1113,9 @@ public sealed partial class MainWindow : Window
             UpdateTransportUi(mappedStatus, qualityLabel, null);
             UpdateSmtcStatus(_playbackStatus);
         }
-        else if (!string.IsNullOrEmpty(qualityLabel) && QualityPillText.Text != qualityLabel)
+        else if (!string.IsNullOrEmpty(qualityLabel))
         {
-            QualityPillText.Text = qualityLabel;
-            QualityPill.Visibility = Visibility.Visible;
+            _currentQualityLabel = qualityLabel;
         }
 
         if (st.Dur > 0.5)
@@ -923,6 +1151,12 @@ public sealed partial class MainWindow : Window
 
     private void PollTimer_Tick(object? sender, object e)
     {
+        // Periodically persist playback position every 5 seconds while playing so even sudden crashes/restarts resume accurately!
+        if (_currentTrack is not null && _playbackStatus == "playing" && (DateTime.UtcNow - _lastStateSaveAt).TotalSeconds >= 5.0)
+        {
+            SavePlaybackSession();
+        }
+
         // 1. Premium push mode: ZERO WebView2 IPC calls! Just interpolate smoothly between 4 Hz push updates.
         if (_usePremiumWebAudio)
         {
@@ -1012,8 +1246,7 @@ public sealed partial class MainWindow : Window
 
         if (!string.IsNullOrEmpty(qualityLabel))
         {
-            QualityPillText.Text = qualityLabel;
-            QualityPill.Visibility = Visibility.Visible;
+            _currentQualityLabel = qualityLabel;
         }
 
         if (status == "error" && !string.IsNullOrEmpty(error))
@@ -1025,6 +1258,8 @@ public sealed partial class MainWindow : Window
         {
             PlaybackErrorBar.IsOpen = false;
         }
+
+        UpdateRenderedTrackRowsNowPlaying();
     }
 
     // ==================== CLEAN ACCOUNT UI & AUTOMATIC GOOGLE SIGN-IN ====================
@@ -1074,7 +1309,7 @@ public sealed partial class MainWindow : Window
             {
                 try
                 {
-                    await StopPremiumWebAudioAsync();
+                    await ClearPremiumWebAudioSessionAsync();
                     ClearVolatilePreload();
                     CoreBridge.SignOut();
                     _account = new AccountInfoDto(false, "", "", null, false);
@@ -1173,17 +1408,26 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        // Reuse already-fetched suggestions if query matches (zero duplicate requests!)
+        if (string.Equals(q, _lastSuggestQuery, StringComparison.OrdinalIgnoreCase) && _lastSuggestTracks is not null)
+        {
+            sender.ItemsSource = _lastSuggestTracks.Count > 0 ? _lastSuggestTracks.Take(7).ToList() : null;
+            return;
+        }
+
         _suggestCts = new CancellationTokenSource();
         var token = _suggestCts.Token;
 
         try
         {
-            await Task.Delay(250, token);
+            await Task.Delay(320, token);
             if (token.IsCancellationRequested) return;
 
             var (tracks, _) = await CoreBridge.SearchAsync(q, "songs");
             if (token.IsCancellationRequested) return;
 
+            _lastSuggestQuery = q;
+            _lastSuggestTracks = tracks;
             sender.ItemsSource = (tracks is not null && tracks.Count > 0)
                 ? tracks.Take(7).ToList()
                 : null;
@@ -1195,10 +1439,61 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void SuggestCover_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Grid g && g.FindName("SuggestPlayOverlay") is UIElement overlay)
+        {
+            AnimateOpacity(overlay, 1.0, 120);
+        }
+    }
+
+    private void SuggestCover_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Grid g && g.FindName("SuggestPlayOverlay") is UIElement overlay)
+        {
+            AnimateOpacity(overlay, 0.0, 120);
+        }
+    }
+
+    private void SuggestCover_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is TrackDto track)
+        {
+            e.Handled = true;
+            _suggestCts?.Cancel();
+            _suppressNextSuggestSubmit = true;
+            SearchBox.IsSuggestionListOpen = false;
+            SearchBox.ItemsSource = null;
+            _ = PlayTrackAsync(track, resetQueue: true);
+        }
+    }
+
+    private static void AnimateOpacity(UIElement target, double toOpacity, int durationMs)
+    {
+        try
+        {
+            var anim = new DoubleAnimation
+            {
+                To = toOpacity,
+                Duration = new Duration(TimeSpan.FromMilliseconds(durationMs)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            var sb = new Storyboard();
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, "Opacity");
+            sb.Children.Add(anim);
+            sb.Begin();
+        }
+        catch
+        {
+            target.Opacity = toOpacity;
+        }
+    }
+
     private void SearchBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
         // WinUI 3 fires SuggestionChosen AND THEN QuerySubmitted on click.
-        // Only update the box text here; actual playback triggers once in QuerySubmitted!
+        // Only update the box text here; actual navigation/playback triggers once in QuerySubmitted!
         if (args.SelectedItem is TrackDto track)
         {
             sender.Text = track.Title;
@@ -1207,10 +1502,19 @@ public sealed partial class MainWindow : Window
 
     private void SearchBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
+        // Cancel any pending live-suggest debounce immediately so submitting never triggers 2 requests!
+        _suggestCts?.Cancel();
+
+        if (_suppressNextSuggestSubmit)
+        {
+            _suppressNextSuggestSubmit = false;
+            return;
+        }
+
         if (args.ChosenSuggestion is TrackDto chosen)
         {
             sender.ItemsSource = null;
-            _ = PlayTrackAsync(chosen, resetQueue: true);
+            _ = GoToAlbumAsync(chosen, highlightVideoId: chosen.VideoId);
             return;
         }
 
@@ -1224,6 +1528,11 @@ public sealed partial class MainWindow : Window
     // ==================== NAVIGATION ====================
     private void ResetMainScroll()
     {
+        foreach (var row in _renderedTrackRows)
+        {
+            try { row.EqualizerStoryboard.Stop(); } catch { }
+        }
+        _renderedTrackRows.Clear();
         _wheelRouter?.ResetTarget(MainContentScroll);
         MainContentScroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
     }
@@ -1540,6 +1849,7 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
 
         if (args.SelectedItem == NavHomeItem) _ = LoadHomeAsync(transition);
         else if (args.SelectedItem == NavExploreItem) _ = LoadExploreAsync(transition);
@@ -1634,6 +1944,7 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         MainContentStack.Children.Clear();
         ResetMainScroll();
 
@@ -1666,6 +1977,7 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Visibility.Collapsed;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         MainContentStack.Children.Clear();
         ResetMainScroll();
 
@@ -1704,6 +2016,7 @@ public sealed partial class MainWindow : Window
         {
             SetLoadingState(false);
             LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
             var card = new Border
             {
                 Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
@@ -1759,10 +2072,16 @@ public sealed partial class MainWindow : Window
         if (lib is not null) RenderLibraryTab(lib, transition);
     }
 
+    private void LibraryNewPlaylistButton_Click(object sender, RoutedEventArgs e) =>
+        _ = ShowCreatePlaylistDialogAsync(null);
+
     private void RenderLibraryTab(LibraryDataDto lib, PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
         MainContentStack.Children.Clear();
         ResetMainScroll();
+
+        bool showNewPlaylistBtn = _activePage == "library" && _account.SignedIn && LibrarySubBar.SelectedItem == LibPlaylistsItem;
+        LibraryNewPlaylistButton.Visibility = showNewPlaylistBtn ? Visibility.Visible : Visibility.Collapsed;
 
         if (LibrarySubBar.SelectedItem == LibLikedItem)
         {
@@ -1780,28 +2099,6 @@ public sealed partial class MainWindow : Window
 
         var items = LibrarySubBar.SelectedItem == LibAlbumsItem ? lib.Albums : lib.Playlists;
 
-        // "+ New Playlist" button in Library -> Playlists tab!
-        if (LibrarySubBar.SelectedItem == LibPlaylistsItem)
-        {
-            var newBtn = new Button
-            {
-                Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-                Padding = new Thickness(14, 8, 16, 8),
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    Children =
-                    {
-                        new FontIcon { Glyph = "\uE710", FontSize = 14 },
-                        new TextBlock { Text = L10n.Get("new_playlist"), VerticalAlignment = VerticalAlignment.Center }
-                    }
-                }
-            };
-            newBtn.Click += (_, _) => _ = ShowCreatePlaylistDialogAsync(null);
-            MainContentStack.Children.Add(newBtn);
-        }
-
         if (items.Count == 0)
         {
             RenderEmptyMessage(L10n.Get("library_empty"));
@@ -1809,17 +2106,18 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // ItemsRepeater + UniformGridLayout has ZERO internal ScrollViewer -> rock-solid scrolling!
-        var cards = items.Select(i => (UIElement)BuildMediaCard(i, cardWidth: 164)).ToList();
+        // Crisp, evenly aligned card grid matching BuildMediaCard geometry
+        var cards = items.Select(i => (UIElement)BuildMediaCard(i, cardWidth: 168)).ToList();
         var repeater = new ItemsRepeater
         {
             ItemsSource = cards,
+            Margin = new Thickness(0, 4, 0, 0),
             Layout = new UniformGridLayout
             {
-                MinItemWidth = 164,
-                MinItemHeight = 216,
-                MinRowSpacing = 12,
-                MinColumnSpacing = 12,
+                MinItemWidth = 168,
+                MinItemHeight = 236,
+                MinRowSpacing = 16,
+                MinColumnSpacing = 16,
                 ItemsStretch = UniformGridLayoutItemsStretch.None
             }
         };
@@ -1827,7 +2125,66 @@ public sealed partial class MainWindow : Window
         PlayPageContentEntrance(transition);
     }
 
-    private async Task OpenCollectionAsync(string browseId, string fallbackTitle)
+    private static string NormalizePlaylistKey(string playlistId) =>
+        playlistId.StartsWith("VL", StringComparison.OrdinalIgnoreCase) ? playlistId[2..] : playlistId;
+
+    private void RecordRemovedPlaylistTrack(string playlistId, TrackDto track)
+    {
+        string pid = NormalizePlaylistKey(playlistId);
+        if (!_recentlyRemovedFromPlaylist.TryGetValue(pid, out var list))
+        {
+            list = new List<(string, DateTime)>();
+            _recentlyRemovedFromPlaylist[pid] = list;
+        }
+        var exp = DateTime.UtcNow.AddSeconds(30);
+        if (!string.IsNullOrEmpty(track.SetVideoId))
+            list.Add(($"svid:{track.SetVideoId}", exp));
+        else if (!string.IsNullOrEmpty(track.VideoId))
+            list.Add(($"vid:{track.VideoId}", exp));
+    }
+
+    private void ClearRemovedPlaylistTrack(string playlistId, string videoId)
+    {
+        string pid = NormalizePlaylistKey(playlistId);
+        if (_recentlyRemovedFromPlaylist.TryGetValue(pid, out var list))
+        {
+            list.RemoveAll(e => e.Key == $"vid:{videoId}");
+        }
+    }
+
+    private CollectionDetailDto FilterRecentlyRemoved(CollectionDetailDto detail)
+    {
+        string pid = NormalizePlaylistKey(detail.PlaylistId);
+        if (!_recentlyRemovedFromPlaylist.TryGetValue(pid, out var list) || list.Count == 0)
+            return detail;
+
+        var now = DateTime.UtcNow;
+        list.RemoveAll(e => e.ExpiresAt <= now);
+        if (list.Count == 0)
+            return detail;
+
+        var removedSetIds = new HashSet<string>(StringComparer.Ordinal);
+        var removedVideoIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (key, _) in list)
+        {
+            if (key.StartsWith("svid:", StringComparison.Ordinal))
+                removedSetIds.Add(key[5..]);
+            else if (key.StartsWith("vid:", StringComparison.Ordinal))
+                removedVideoIds.Add(key[4..]);
+        }
+
+        var filteredTracks = detail.Tracks
+            .Where(t =>
+                (string.IsNullOrEmpty(t.SetVideoId) || !removedSetIds.Contains(t.SetVideoId))
+                && !removedVideoIds.Contains(t.VideoId))
+            .ToList();
+
+        return filteredTracks.Count == detail.Tracks.Count
+            ? detail
+            : detail with { Tracks = filteredTracks };
+    }
+
+    private async Task OpenCollectionAsync(string browseId, string fallbackTitle, string? highlightVideoId = null)
     {
         long navGen = ++_pageNavigationGen;
         if (_activePage is "home" or "explore" or "library" or "search")
@@ -1839,6 +2196,7 @@ public sealed partial class MainWindow : Window
         MainNavBar.SelectedItem = null;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         SetPageHeaderTitle(fallbackTitle, PageTransitionKind.DrillIn);
         MainContentStack.Children.Clear();
@@ -1850,7 +2208,14 @@ public sealed partial class MainWindow : Window
         SetLoadingState(false, err);
 
         if (detail is null) return;
-        _activeCollection = detail;
+        var filtered = FilterRecentlyRemoved(detail);
+        _activeCollection = filtered;
+        RenderCollectionDetail(filtered, PageTransitionKind.DrillIn, highlightVideoId);
+    }
+
+    private void RenderCollectionDetail(CollectionDetailDto detail, PageTransitionKind transition, string? highlightVideoId = null)
+    {
+        MainContentStack.Children.Clear();
         PageHeaderTitle.Text = detail.Title;
 
         bool compactHero = _windowWidth < 1060;
@@ -1940,11 +2305,207 @@ public sealed partial class MainWindow : Window
         MainContentStack.Children.Add(heroGrid);
 
         if (detail.Tracks.Count > 0)
-            RenderTrackListSection(null, detail.Tracks, queueContext: detail.Tracks, editablePlaylistId: detail.IsEditable ? detail.PlaylistId : null);
+            RenderTrackListSection(
+                null,
+                detail.Tracks,
+                queueContext: detail.Tracks,
+                editablePlaylistId: detail.IsEditable ? detail.PlaylistId : null,
+                highlightVideoId: highlightVideoId);
         else
             RenderEmptyMessage(L10n.Get("library_empty"));
 
+        PlayPageContentEntrance(transition);
+    }
+
+    private async Task OpenArtistAsync(string? artistBrowseId, string artistName)
+    {
+        long navGen = ++_pageNavigationGen;
+        if (_activePage is "home" or "explore" or "library" or "search")
+            _previousPage = _activePage;
+
+        _activePage = "artist";
+        _activeCollectionBrowseId = null;
+        _activeCollection = null;
+        MainNavBar.SelectedItem = null;
+        SearchFilterBar.Visibility = Visibility.Collapsed;
+        LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
+        BackButton.Visibility = Visibility.Visible;
+        string displayName = string.IsNullOrWhiteSpace(artistName) ? L10n.Get("ctx_go_to_artist") : artistName;
+        SetPageHeaderTitle(displayName, PageTransitionKind.DrillIn);
+        MainContentStack.Children.Clear();
+        ResetMainScroll();
+
+        SetLoadingState(true);
+        var (artist, err) = await CoreBridge.GetArtistAsync(artistBrowseId, artistName);
+        if (navGen != _pageNavigationGen) return;
+        SetLoadingState(false, err);
+
+        if (artist is null)
+        {
+            RenderEmptyMessage(err ?? L10n.Get("artist_not_found"));
+            PlayPageContentEntrance(PageTransitionKind.DrillIn);
+            return;
+        }
+
+        PageHeaderTitle.Text = artist.Name;
+
+        bool compactHero = _windowWidth < 1060;
+        double avatarDim = compactHero ? 96.0 : 148.0;
+        var heroGrid = new Grid { ColumnSpacing = compactHero ? 14 : 20 };
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(avatarDim) });
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // True circular Ellipse + ImageBrush (UniformToFill) guarantees a mathematically perfect circle with ZERO side clipping!
+        var avatar = new Grid
+        {
+            Width = avatarDim,
+            Height = avatarDim,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var baseCircle = new Ellipse
+        {
+            Width = avatarDim,
+            Height = avatarDim,
+            Fill = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+            Stroke = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            StrokeThickness = 1
+        };
+        avatar.Children.Add(baseCircle);
+
+        if (Uri.TryCreate(artist.ThumbnailUrl, UriKind.Absolute, out var uri))
+        {
+            var photoCircle = new Ellipse
+            {
+                Width = avatarDim,
+                Height = avatarDim,
+                Stroke = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                StrokeThickness = 1,
+                Fill = new ImageBrush
+                {
+                    ImageSource = new BitmapImage(uri),
+                    Stretch = Stretch.UniformToFill,
+                    AlignmentX = AlignmentX.Center,
+                    AlignmentY = AlignmentY.Center
+                }
+            };
+            avatar.Children.Add(photoCircle);
+        }
+        else
+        {
+            avatar.Children.Add(new FontIcon
+            {
+                Glyph = "\uE77B",
+                FontSize = 44,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+
+        var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 6 };
+        infoStack.Children.Add(new TextBlock
+        {
+            Text = artist.Name,
+            Style = (Style)Application.Current.Resources[compactHero ? "SubtitleTextBlockStyle" : "TitleTextBlockStyle"],
+            MaxLines = 2,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        if (!string.IsNullOrWhiteSpace(artist.Subscribers))
+        {
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = artist.Subscribers,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(artist.Description))
+        {
+            infoStack.Children.Add(new TextBlock
+            {
+                Text = artist.Description,
+                Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                MaxLines = 3,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+        if (artist.TopSongs.Count > 0)
+        {
+            infoStack.Children.Add(BuildPlayShuffleToolbar(artist.TopSongs, compact: compactHero));
+        }
+
+        Grid.SetColumn(avatar, 0);
+        Grid.SetColumn(infoStack, 1);
+        heroGrid.Children.Add(avatar);
+        heroGrid.Children.Add(infoStack);
+        MainContentStack.Children.Add(heroGrid);
+
+        if (artist.TopSongs.Count > 0)
+        {
+            RenderTrackListSection(L10n.Get("artist_top_songs"), artist.TopSongs, queueContext: artist.TopSongs);
+        }
+
+        if (artist.Shelves.Count > 0)
+        {
+            RenderShelves(artist.Shelves);
+        }
+        else if (artist.TopSongs.Count == 0)
+        {
+            RenderEmptyMessage(L10n.Get("library_empty"));
+        }
+
         PlayPageContentEntrance(PageTransitionKind.DrillIn);
+    }
+
+    private async Task GoToAlbumAsync(TrackDto track, string? highlightVideoId = null)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(track.AlbumBrowseId))
+            {
+                await OpenCollectionAsync(
+                    track.AlbumBrowseId,
+                    string.IsNullOrWhiteSpace(track.Album) ? track.Title : track.Album,
+                    highlightVideoId);
+                return;
+            }
+
+            SetLoadingState(true);
+            var (albumId, err) = await CoreBridge.ResolveAlbumBrowseIdAsync(
+                track.VideoId, track.Title, track.Artist, track.Album);
+            SetLoadingState(false);
+
+            if (!string.IsNullOrEmpty(albumId))
+            {
+                await OpenCollectionAsync(
+                    albumId,
+                    string.IsNullOrWhiteSpace(track.Album) ? track.Title : track.Album,
+                    highlightVideoId);
+            }
+            else
+            {
+                ShowErrorToast(err ?? L10n.Get("album_not_found"));
+            }
+        }
+        catch (Exception ex)
+        {
+            SetLoadingState(false);
+            AudioQualityHelper.LogDiagnostic($"GoToAlbum error: {ex.Message}");
+            ShowErrorToast(L10n.Get("album_not_found"));
+        }
+    }
+
+    private async Task StartSongRadioAsync(TrackDto track)
+    {
+        if (track is null || string.IsNullOrWhiteSpace(track.VideoId)) return;
+        // Clear duplicate-play guard so starting radio on the currently playing track replaces the queue immediately
+        _lastPlayedVideoId = null;
+        ShowToast($"{L10n.Get("radio_started")}: {track.Title}");
+        await PlayTrackAsync(track, resetQueue: true);
     }
 
     private StackPanel BuildPlayShuffleToolbar(List<TrackDto> tracks, bool compact = false)
@@ -2000,6 +2561,14 @@ public sealed partial class MainWindow : Window
 
     private async Task ExecuteSearchAsync(string query, string filter, PageTransitionKind transition = PageTransitionKind.DrillIn)
     {
+        string searchKey = $"{filter}::{query.Trim().ToLowerInvariant()}";
+        var now = DateTime.UtcNow;
+        // Guard against duplicate WinUI QuerySubmitted / filter triggers within 800ms
+        if (_activePage == "search" && searchKey == _activeSearchKey && (now - _activeSearchAt).TotalMilliseconds < 800)
+            return;
+        _activeSearchKey = searchKey;
+        _activeSearchAt = now;
+
         long navGen = ++_pageNavigationGen;
         if (_activePage is "home" or "explore" or "library")
             _previousPage = _activePage;
@@ -2007,11 +2576,32 @@ public sealed partial class MainWindow : Window
         _activePage = "search";
         MainNavBar.SelectedItem = null;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         ShowSubBarAnimated(SearchFilterBar, SearchFilterTransform);
         SetPageHeaderTitle($"{L10n.Get("results_for")} \"{query}\"", transition);
         MainContentStack.Children.Clear();
         ResetMainScroll();
+
+        // Zero-duplicate optimization: reuse live-suggest results or recent identical search cache!
+        if (filter == "songs"
+            && string.Equals(query.Trim(), _lastSuggestQuery, StringComparison.OrdinalIgnoreCase)
+            && _lastSuggestTracks is not null)
+        {
+            SetLoadingState(false);
+            if (_lastSuggestTracks.Count == 0) RenderEmptyMessage(L10n.Get("no_results"));
+            else RenderTrackListSection(null, _lastSuggestTracks, isSearchResults: true);
+            PlayPageContentEntrance(transition);
+            return;
+        }
+        if (searchKey == _cachedSearchKey && _cachedSearchTracks is not null && (now - _cachedSearchAt).TotalSeconds < 60)
+        {
+            SetLoadingState(false);
+            if (_cachedSearchTracks.Count == 0) RenderEmptyMessage(L10n.Get("no_results"));
+            else RenderTrackListSection(null, _cachedSearchTracks, isSearchResults: true);
+            PlayPageContentEntrance(transition);
+            return;
+        }
 
         SetLoadingState(true);
         var (tracks, err) = await CoreBridge.SearchAsync(query, filter);
@@ -2020,8 +2610,11 @@ public sealed partial class MainWindow : Window
 
         if (tracks is not null)
         {
+            _cachedSearchKey = searchKey;
+            _cachedSearchTracks = tracks;
+            _cachedSearchAt = DateTime.UtcNow;
             if (tracks.Count == 0) RenderEmptyMessage(L10n.Get("no_results"));
-            else RenderTrackListSection(null, tracks);
+            else RenderTrackListSection(null, tracks, isSearchResults: true);
             PlayPageContentEntrance(transition);
         }
     }
@@ -2034,6 +2627,7 @@ public sealed partial class MainWindow : Window
         MainNavBar.SelectedItem = null;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         SetPageHeaderTitle(mood.Title, PageTransitionKind.DrillIn);
         MainContentStack.Children.Clear();
@@ -2074,6 +2668,7 @@ public sealed partial class MainWindow : Window
         MainNavBar.SelectedItem = null;
         SearchFilterBar.Visibility = Visibility.Collapsed;
         LibrarySubBar.Visibility = Visibility.Collapsed;
+        LibraryNewPlaylistButton.Visibility = Visibility.Collapsed;
         BackButton.Visibility = Visibility.Visible;
         SetPageHeaderTitle(L10n.Get("settings"), transition);
         MainContentStack.Children.Clear();
@@ -2082,7 +2677,7 @@ public sealed partial class MainWindow : Window
 
         bool compactSettings = _isCompactMode || _windowWidth < 760;
 
-        // 1. Language Card
+        // 1. Language Card (all 20 top Microsoft Store / YouTube Music languages)
         var langCombo = new ComboBox
         {
             MinWidth = 180,
@@ -2090,10 +2685,15 @@ public sealed partial class MainWindow : Window
             HorizontalAlignment = compactSettings ? HorizontalAlignment.Stretch : HorizontalAlignment.Right
         };
         if (!compactSettings) langCombo.Width = 220;
-        langCombo.Items.Add(new ComboBoxItem { Content = "Español", Tag = "es" });
-        langCombo.Items.Add(new ComboBoxItem { Content = "English", Tag = "en" });
-        langCombo.Items.Add(new ComboBoxItem { Content = "Português", Tag = "pt" });
-        langCombo.SelectedIndex = _settings.Language switch { "en" => 1, "pt" => 2, _ => 0 };
+        var currentLang = L10n.NormalizeLanguage(_settings.Language);
+        int selectedLangIdx = 0;
+        for (int i = 0; i < L10n.SupportedLanguages.Count; i++)
+        {
+            var opt = L10n.SupportedLanguages[i];
+            langCombo.Items.Add(new ComboBoxItem { Content = opt.NativeName, Tag = opt.Code });
+            if (opt.Code == currentLang) selectedLangIdx = i;
+        }
+        langCombo.SelectedIndex = selectedLangIdx;
         langCombo.SelectionChanged += (_, _) =>
         {
             if (langCombo.SelectedItem is ComboBoxItem item && item.Tag is string lang && lang != _settings.Language)
@@ -2183,7 +2783,7 @@ public sealed partial class MainWindow : Window
             {
                 try
                 {
-                    await StopPremiumWebAudioAsync();
+                    await ClearPremiumWebAudioSessionAsync();
                     ClearVolatilePreload();
                     CoreBridge.SignOut();
                     _account = new AccountInfoDto(false, "", "", null, false);
@@ -2388,38 +2988,8 @@ public sealed partial class MainWindow : Window
             var clipViewport = new Grid { Clip = new RectangleGeometry() };
             clipViewport.Children.Add(rowPanel);
 
-            var leftBtn = new Button
-            {
-                Width = 38,
-                Height = 38,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(19),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, 0, 0),
-                Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"],
-                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                BorderThickness = new Thickness(1),
-                IsTabStop = false,
-                Visibility = Visibility.Collapsed,
-                Content = new FontIcon { Glyph = "\uE76B", FontSize = 14 }
-            };
-            var rightBtn = new Button
-            {
-                Width = 38,
-                Height = 38,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(19),
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 4, 0),
-                Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"],
-                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                BorderThickness = new Thickness(1),
-                IsTabStop = false,
-                Visibility = Visibility.Collapsed,
-                Content = new FontIcon { Glyph = "\uE76C", FontSize = 14 }
-            };
+            var leftBtn = BuildCarouselNavButton("\uE76B", HorizontalAlignment.Left, new Thickness(4, 0, 0, 0));
+            var rightBtn = BuildCarouselNavButton("\uE76C", HorizontalAlignment.Right, new Thickness(0, 0, 4, 0));
 
             double currentOffset = 0;
 
@@ -2568,11 +3138,72 @@ public sealed partial class MainWindow : Window
         return btn;
     }
 
+    private static Button BuildCarouselNavButton(string glyph, HorizontalAlignment align, Thickness margin)
+    {
+        var darkRest = new AcrylicBrush
+        {
+            TintColor = ColorHelper.FromArgb(255, 28, 28, 30),
+            TintOpacity = 0.84,
+            TintLuminosityOpacity = 0.86,
+            FallbackColor = ColorHelper.FromArgb(232, 28, 28, 30)
+        };
+        var darkHover = new AcrylicBrush
+        {
+            TintColor = ColorHelper.FromArgb(255, 42, 42, 46),
+            TintOpacity = 0.90,
+            TintLuminosityOpacity = 0.90,
+            FallbackColor = ColorHelper.FromArgb(242, 42, 42, 46)
+        };
+        var darkPressed = new AcrylicBrush
+        {
+            TintColor = ColorHelper.FromArgb(255, 20, 20, 22),
+            TintOpacity = 0.94,
+            TintLuminosityOpacity = 0.92,
+            FallbackColor = ColorHelper.FromArgb(246, 20, 20, 22)
+        };
+        var whiteFg = new SolidColorBrush(Colors.White);
+        var borderRest = new SolidColorBrush(ColorHelper.FromArgb(56, 255, 255, 255));
+        var borderHover = new SolidColorBrush(ColorHelper.FromArgb(92, 255, 255, 255));
+
+        var btn = new Button
+        {
+            Width = 38,
+            Height = 38,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(19),
+            HorizontalAlignment = align,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = margin,
+            Background = darkRest,
+            Foreground = whiteFg,
+            BorderBrush = borderRest,
+            BorderThickness = new Thickness(1),
+            IsTabStop = false,
+            Visibility = Visibility.Collapsed,
+            Content = new FontIcon { Glyph = glyph, FontSize = 14, Foreground = whiteFg }
+        };
+
+        // Keep dark acrylic solid across Rest / PointerOver / Pressed (never turns transparent on hover!)
+        btn.Resources["ButtonBackground"] = darkRest;
+        btn.Resources["ButtonBackgroundPointerOver"] = darkHover;
+        btn.Resources["ButtonBackgroundPressed"] = darkPressed;
+        btn.Resources["ButtonForeground"] = whiteFg;
+        btn.Resources["ButtonForegroundPointerOver"] = whiteFg;
+        btn.Resources["ButtonForegroundPressed"] = whiteFg;
+        btn.Resources["ButtonBorderBrush"] = borderRest;
+        btn.Resources["ButtonBorderBrushPointerOver"] = borderHover;
+        btn.Resources["ButtonBorderBrushPressed"] = borderRest;
+
+        return btn;
+    }
+
     private void RenderTrackListSection(
         string? heading,
         List<TrackDto> tracks,
         List<TrackDto>? queueContext = null,
-        string? editablePlaylistId = null)
+        string? editablePlaylistId = null,
+        bool isSearchResults = false,
+        string? highlightVideoId = null)
     {
         if (!string.IsNullOrEmpty(heading))
         {
@@ -2584,31 +3215,263 @@ public sealed partial class MainWindow : Window
         }
 
         var listPanel = new StackPanel { Spacing = 4 };
+        FrameworkElement? highlightedElement = null;
+
         for (int i = 0; i < tracks.Count; i++)
         {
             var idx = i;
             var track = tracks[i];
-            listPanel.Children.Add(BuildTrackRow(track, () =>
+            bool isPlayableSong = string.IsNullOrEmpty(track.BrowseId);
+            bool isHighlighted = !string.IsNullOrEmpty(highlightVideoId) && track.VideoId == highlightVideoId;
+
+            Action? coverPlayAction = (isSearchResults && isPlayableSong)
+                ? () => _ = PlayTrackAsync(track, resetQueue: true)
+                : null;
+
+            Action rowAction = () =>
             {
                 if (!string.IsNullOrEmpty(track.BrowseId))
                     _ = OpenCollectionAsync(track.BrowseId, track.Title);
+                else if (isSearchResults)
+                    _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId);
                 else if (queueContext is not null)
                     PlayListAsQueue(queueContext, idx);
                 else
                     _ = PlayTrackAsync(track, resetQueue: true);
-            }, editablePlaylistId));
+            };
+
+            var row = BuildTrackRow(track, rowAction, editablePlaylistId, coverPlayAction, isHighlighted);
+            if (isHighlighted && highlightedElement is null)
+                highlightedElement = row;
+            listPanel.Children.Add(row);
         }
         MainContentStack.Children.Add(listPanel);
+
+        if (highlightedElement is not null)
+        {
+            var target = highlightedElement;
+            DispatcherQueue.TryEnqueue(async () =>
+            {
+                try
+                {
+                    target.StartBringIntoView(new BringIntoViewOptions
+                    {
+                        AnimationDesired = true,
+                        VerticalAlignmentRatio = 0.35
+                    });
+                    await Task.Delay(180);
+                    if (target.Tag is Action playGlint)
+                        playGlint();
+                }
+                catch { }
+            });
+        }
     }
 
-    private Button BuildTrackRow(TrackDto track, Action onClick, string? editablePlaylistId = null)
+    private static void SetHandCursor(UIElement element)
+    {
+        try
+        {
+            var prop = typeof(UIElement).GetProperty("ProtectedCursor",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            prop?.SetValue(element, InputSystemCursor.Create(InputSystemCursorShape.Hand));
+        }
+        catch { }
+    }
+
+    /// Reusable interactive Artist/Album link: secondary at rest -> primary + underline on hover -> navigates on click!
+    private TextBlock BuildInteractiveMetaLink(string text, Action onClick, Style? style = null)
+    {
+        var secondaryBrush = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        var primaryBrush = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+
+        var tb = new TextBlock
+        {
+            Text = text,
+            Style = style ?? (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Foreground = secondaryBrush,
+            MaxLines = 1,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        SetHandCursor(tb);
+
+        tb.PointerEntered += (_, _) =>
+        {
+            tb.Foreground = primaryBrush;
+            tb.TextDecorations = TextDecorations.Underline;
+        };
+        tb.PointerExited += (_, _) =>
+        {
+            tb.Foreground = secondaryBrush;
+            tb.TextDecorations = TextDecorations.None;
+        };
+        tb.PointerPressed += (_, e) =>
+        {
+            _lastMetaLinkClickAt = DateTime.UtcNow;
+            e.Handled = true;
+        };
+        tb.PointerReleased += (_, e) =>
+        {
+            _lastMetaLinkClickAt = DateTime.UtcNow;
+            e.Handled = true;
+        };
+        tb.Tapped += (_, e) =>
+        {
+            _lastMetaLinkClickAt = DateTime.UtcNow;
+            e.Handled = true;
+            onClick();
+        };
+        return tb;
+    }
+
+    private static (Grid Host, Storyboard Storyboard) BuildNowPlayingEqualizer()
+    {
+        var accent = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+        var host = new Grid
+        {
+            Width = 15,
+            Height = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed
+        };
+
+        var panel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+
+        var sb = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
+        (double From, double To, int Ms, int DelayMs)[] specs =
+        [
+            (0.25, 1.00, 420, 0),
+            (0.35, 0.95, 500, 140),
+            (0.20, 0.88, 380, 70)
+        ];
+
+        foreach (var (from, to, ms, delayMs) in specs)
+        {
+            var scale = new ScaleTransform { ScaleY = 0.45 };
+            var bar = new Border
+            {
+                Width = 3,
+                Height = 13,
+                CornerRadius = new CornerRadius(1.5),
+                Background = accent,
+                RenderTransformOrigin = new Windows.Foundation.Point(0.5, 1.0),
+                RenderTransform = scale
+            };
+            panel.Children.Add(bar);
+
+            var anim = new DoubleAnimation
+            {
+                From = from,
+                To = to,
+                Duration = new Duration(TimeSpan.FromMilliseconds(ms)),
+                BeginTime = TimeSpan.FromMilliseconds(delayMs),
+                AutoReverse = true,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Storyboard.SetTarget(anim, scale);
+            Storyboard.SetTargetProperty(anim, "ScaleY");
+            sb.Children.Add(anim);
+        }
+
+        host.Children.Add(panel);
+        return (host, sb);
+    }
+
+    private void UpdateRenderedTrackRowsNowPlaying()
+    {
+        if (_renderedTrackRows.Count == 0) return;
+
+        string? activeVid = _currentTrack?.VideoId;
+        bool isPlaying = _playbackStatus == "playing";
+        var primaryBrush = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        var accentTextBrush = (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"];
+
+        foreach (var row in _renderedTrackRows)
+        {
+            bool isCurrent = !string.IsNullOrEmpty(activeVid) && row.VideoId == activeVid;
+            row.TitleText.Foreground = isCurrent ? accentTextBrush : primaryBrush;
+            row.EqualizerHost.Visibility = isCurrent ? Visibility.Visible : Visibility.Collapsed;
+            try
+            {
+                if (isCurrent && isPlaying)
+                    row.EqualizerStoryboard.Begin();
+                else
+                    row.EqualizerStoryboard.Stop();
+            }
+            catch { }
+        }
+    }
+
+    private static void PlayTrackGlintAnimation(Border glintOverlay, TranslateTransform sweepTransform)
+    {
+        try
+        {
+            glintOverlay.Visibility = Visibility.Visible;
+            glintOverlay.Opacity = 0;
+            sweepTransform.X = -220;
+
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimationUsingKeyFrames();
+            op.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(0), Value = 0.0 });
+            op.KeyFrames.Add(new EasingDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(220),
+                Value = 1.0,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
+            op.KeyFrames.Add(new EasingDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds(700), Value = 0.85 });
+            op.KeyFrames.Add(new EasingDoubleKeyFrame
+            {
+                KeyTime = TimeSpan.FromMilliseconds(1100),
+                Value = 0.0,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
+            });
+            Storyboard.SetTarget(op, glintOverlay);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            var sweep = new DoubleAnimation
+            {
+                From = -220,
+                To = 680,
+                Duration = new Duration(TimeSpan.FromMilliseconds(1050)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Storyboard.SetTarget(sweep, sweepTransform);
+            Storyboard.SetTargetProperty(sweep, "X");
+            sb.Children.Add(sweep);
+
+            sb.Completed += (_, _) =>
+            {
+                glintOverlay.Opacity = 0;
+                glintOverlay.Visibility = Visibility.Collapsed;
+            };
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private FrameworkElement BuildTrackRow(
+        TrackDto track,
+        Action onClick,
+        string? editablePlaylistId = null,
+        Action? onCoverPlayClick = null,
+        bool isHighlighted = false)
     {
         var grid = new Grid { ColumnSpacing = 12, HorizontalAlignment = HorizontalAlignment.Stretch };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var thumb = new Border
+        var thumbContainer = new Grid
         {
             Width = 46,
             Height = 46,
@@ -2617,22 +3480,72 @@ public sealed partial class MainWindow : Window
         };
         if (Uri.TryCreate(track.ThumbnailUrl, UriKind.Absolute, out var uri))
         {
-            thumb.Child = new Image
+            thumbContainer.Children.Add(new Image
             {
                 Source = new BitmapImage(uri) { DecodePixelWidth = 96 },
                 Stretch = Stretch.UniformToFill
+            });
+        }
+
+        if (onCoverPlayClick is not null)
+        {
+            // Clean floating Play icon pill on hover (whisper-light backdrop so cover art stays vivid & unobstructed!)
+            var hoverOverlay = new Grid
+            {
+                Opacity = 0,
+                Background = new SolidColorBrush(ColorHelper.FromArgb(26, 0, 0, 0)),
+                Children =
+                {
+                    new Border
+                    {
+                        Width = 28,
+                        Height = 28,
+                        CornerRadius = new CornerRadius(14),
+                        Background = new SolidColorBrush(ColorHelper.FromArgb(148, 0, 0, 0)),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new FontIcon
+                        {
+                            Glyph = "\uE768",
+                            FontSize = 12,
+                            Margin = new Thickness(1, 0, 0, 0),
+                            Foreground = new SolidColorBrush(Colors.White),
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center
+                        }
+                    }
+                }
+            };
+            thumbContainer.Children.Add(hoverOverlay);
+            SetHandCursor(thumbContainer);
+            ToolTipService.SetToolTip(thumbContainer, L10n.Get("ctx_play_now"));
+
+            thumbContainer.PointerEntered += (_, _) => AnimateOpacity(hoverOverlay, 1.0, 120);
+            thumbContainer.PointerExited += (_, _) => AnimateOpacity(hoverOverlay, 0.0, 120);
+            thumbContainer.PointerPressed += (_, e) => e.Handled = true;
+            thumbContainer.Tapped += (_, e) =>
+            {
+                e.Handled = true;
+                onCoverPlayClick();
             };
         }
 
+        bool isPlayableSong = string.IsNullOrEmpty(track.BrowseId);
+        bool isCurrent = isPlayableSong && _currentTrack is not null && track.VideoId == _currentTrack.VideoId;
+
         var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        titleRow.Children.Add(new TextBlock
+        var titleBlock = new TextBlock
         {
             Text = track.Title,
             Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            Foreground = (Brush)Application.Current.Resources[isCurrent
+                ? "AccentTextFillColorPrimaryBrush"
+                : "TextFillColorPrimaryBrush"],
             MaxLines = 1,
             TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        };
+        titleRow.Children.Add(titleBlock);
         if (track.IsExplicit)
         {
             titleRow.Children.Add(new Border
@@ -2645,41 +3558,204 @@ public sealed partial class MainWindow : Window
             });
         }
         textStack.Children.Add(titleRow);
-        textStack.Children.Add(new TextBlock
-        {
-            Text = track.Subtitle,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            MaxLines = 1,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
 
-        FrameworkElement rightElement = !string.IsNullOrEmpty(track.BrowseId)
-            ? new FontIcon
+        // Interactive multi-artist • album metadata row (every individual artist & album is clickable!)
+        var metaPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var artistLinks = GetArtistLinks(track);
+        bool hasArtists = artistLinks.Count > 0;
+        bool hasAlbum = !string.IsNullOrWhiteSpace(track.Album);
+
+        for (int a = 0; a < artistLinks.Count; a++)
+        {
+            if (a > 0)
+            {
+                metaPanel.Children.Add(new TextBlock
+                {
+                    Text = ", ",
+                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+
+            var (aName, aBid) = artistLinks[a];
+            if (isPlayableSong)
+            {
+                metaPanel.Children.Add(BuildInteractiveMetaLink(
+                    aName,
+                    () => _ = OpenArtistAsync(aBid, aName)));
+            }
+            else
+            {
+                metaPanel.Children.Add(new TextBlock
+                {
+                    Text = aName,
+                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                    MaxLines = 1,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+        }
+        if (hasArtists && hasAlbum && isPlayableSong)
+        {
+            metaPanel.Children.Add(new TextBlock
+            {
+                Text = " • ",
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        if (hasAlbum && isPlayableSong)
+        {
+            metaPanel.Children.Add(BuildInteractiveMetaLink(
+                track.Album!,
+                () => _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId)));
+        }
+        textStack.Children.Add(metaPanel);
+
+        FrameworkElement rightElement;
+        if (!isPlayableSong)
+        {
+            rightElement = new FontIcon
             {
                 Glyph = "\uE76C",
                 FontSize = 12,
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        else
+        {
+            var (eqHost, eqSb) = BuildNowPlayingEqualizer();
+            eqHost.Visibility = isCurrent ? Visibility.Visible : Visibility.Collapsed;
+            if (isCurrent && _playbackStatus == "playing")
+            {
+                try { eqSb.Begin(); } catch { }
             }
-            : new TextBlock
+            _renderedTrackRows.Add(new RenderedTrackRowVisual(track.VideoId, titleBlock, eqHost, eqSb));
+
+            var rightStack = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            rightStack.Children.Add(eqHost);
+            rightStack.Children.Add(new TextBlock
             {
                 Text = track.DurationText,
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
                 Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 VerticalAlignment = VerticalAlignment.Center
-            };
+            });
+            rightElement = rightStack;
+        }
 
-        Grid.SetColumn(thumb, 0);
+        Grid.SetColumn(thumbContainer, 0);
         Grid.SetColumn(textStack, 1);
         Grid.SetColumn(rightElement, 2);
-        grid.Children.Add(thumb);
+        grid.Children.Add(thumbContainer);
         grid.Children.Add(textStack);
         grid.Children.Add(rightElement);
 
+        // Wrap content + optional 1-second smooth glint sheen overlay (ZERO permanent border!)
+        var outerGrid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        outerGrid.Children.Add(grid);
+
+        Action? triggerGlint = null;
+        if (isHighlighted)
+        {
+            var sweepTransform = new TranslateTransform { X = -220 };
+            var sheenBrush = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0.2),
+                EndPoint = new Windows.Foundation.Point(1, 0.8),
+                GradientStops =
+                {
+                    new GradientStop { Color = ColorHelper.FromArgb(0, 255, 255, 255), Offset = 0.0 },
+                    new GradientStop { Color = ColorHelper.FromArgb(62, 232, 162, 240), Offset = 0.45 },
+                    new GradientStop { Color = ColorHelper.FromArgb(95, 255, 255, 255), Offset = 0.52 },
+                    new GradientStop { Color = ColorHelper.FromArgb(52, 232, 162, 240), Offset = 0.60 },
+                    new GradientStop { Color = ColorHelper.FromArgb(0, 255, 255, 255), Offset = 1.0 }
+                }
+            };
+            var glintBar = new Border
+            {
+                Width = 240,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Background = sheenBrush,
+                RenderTransform = sweepTransform,
+                IsHitTestVisible = false
+            };
+            var glintOverlay = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Margin = new Thickness(-10, -8, -14, -8),
+                Background = new SolidColorBrush(ColorHelper.FromArgb(26, 232, 162, 240)),
+                Opacity = 0,
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                Child = glintBar
+            };
+            outerGrid.Children.Add(glintOverlay);
+            triggerGlint = () => PlayTrackGlintAnimation(glintOverlay, sweepTransform);
+        }
+
+        // Two-action search song row: Border wrapper so cover-art tap plays song while row tap opens album
+        if (onCoverPlayClick is not null)
+        {
+            var restBg = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+            var hoverBg = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+            var pressBg = (Brush)Application.Current.Resources["SubtleFillColorTertiaryBrush"];
+
+            var rowCard = new Border
+            {
+                Child = outerGrid,
+                Tag = triggerGlint,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(10, 8, 14, 8),
+                CornerRadius = new CornerRadius(6),
+                Background = restBg,
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1)
+            };
+
+            rowCard.PointerEntered += (_, _) => rowCard.Background = hoverBg;
+            rowCard.PointerExited += (_, _) => rowCard.Background = restBg;
+            rowCard.PointerPressed += (_, _) => rowCard.Background = pressBg;
+            rowCard.PointerReleased += (_, _) => rowCard.Background = hoverBg;
+            rowCard.Tapped += (_, e) =>
+            {
+                if (!e.Handled) onClick();
+            };
+
+            if (isPlayableSong)
+            {
+                rowCard.ContextRequested += (s, args) =>
+                {
+                    var flyout = BuildTrackContextFlyout(track, editablePlaylistId);
+                    if (args.TryGetPosition(rowCard, out var pt))
+                        flyout.ShowAt(rowCard, pt);
+                    else
+                        flyout.ShowAt(rowCard);
+                    args.Handled = true;
+                };
+            }
+            return rowCard;
+        }
+
         var rowBtn = new Button
         {
-            Content = grid,
+            Content = outerGrid,
+            Tag = triggerGlint,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(10, 8, 14, 8),
@@ -2689,7 +3765,7 @@ public sealed partial class MainWindow : Window
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1)
         };
-        if (string.IsNullOrEmpty(track.BrowseId))
+        if (isPlayableSong)
         {
             rowBtn.ContextRequested += (s, args) =>
             {
@@ -2701,8 +3777,411 @@ public sealed partial class MainWindow : Window
                 args.Handled = true;
             };
         }
-        rowBtn.Click += (_, _) => onClick();
+        rowBtn.Click += (_, _) =>
+        {
+            if ((DateTime.UtcNow - _lastMetaLinkClickAt).TotalMilliseconds < 250) return;
+            onClick();
+        };
         return rowBtn;
+    }
+
+    /// Returns all individual collaborating artists for a track (with exact browse IDs when available).
+    private static List<(string Name, string? BrowseId)> GetArtistLinks(TrackDto track)
+    {
+        var result = new List<(string Name, string? BrowseId)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (track.Artists is not null && track.Artists.Count > 0)
+        {
+            foreach (var a in track.Artists)
+            {
+                var name = a.Name?.Trim();
+                if (string.IsNullOrWhiteSpace(name)
+                    || name.Equals("Artist", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Artista", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (seen.Add(name))
+                    result.Add((name, a.BrowseId));
+            }
+            if (result.Count > 0)
+                return result;
+        }
+
+        var raw = track.Artist?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)
+            || raw.Equals("Artist", StringComparison.OrdinalIgnoreCase)
+            || raw.Equals("Artista", StringComparison.OrdinalIgnoreCase))
+            return result;
+
+        // Smart fallback split for multi-artist strings (e.g. "Artist A, Artist B & Artist C")
+        var parts = System.Text.RegularExpressions.Regex.Split(
+            raw,
+            @"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bcon\b)\s*",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i].Trim();
+            if (string.IsNullOrWhiteSpace(part)) continue;
+            if (seen.Add(part))
+                result.Add((part, i == 0 ? track.ArtistBrowseId : null));
+        }
+        return result;
+    }
+
+    /// Populates the left player sidebar artist row with individual clickable artist links.
+    private void PopulateTrackArtistsPanel(TrackDto? track)
+    {
+        TrackArtistsPanel.Children.Clear();
+        if (track is null)
+        {
+            TrackArtistsPanel.Children.Add(new TextBlock
+            {
+                Text = L10n.Get("select_song"),
+                Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            return;
+        }
+
+        var artists = GetArtistLinks(track);
+        if (artists.Count == 0)
+        {
+            TrackArtistsPanel.Children.Add(new TextBlock
+            {
+                Text = track.Artist ?? "",
+                Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            return;
+        }
+
+        var bodyStyle = (Style)Application.Current.Resources["BodyTextBlockStyle"];
+        var secondaryBrush = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+
+        for (int i = 0; i < artists.Count; i++)
+        {
+            if (i > 0)
+            {
+                TrackArtistsPanel.Children.Add(new TextBlock
+                {
+                    Text = ", ",
+                    Style = bodyStyle,
+                    Foreground = secondaryBrush,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            var (name, bid) = artists[i];
+            TrackArtistsPanel.Children.Add(BuildInteractiveMetaLink(
+                name,
+                () =>
+                {
+                    if (_isCompactMode && _compactShowPlayer)
+                    {
+                        _compactShowPlayer = false;
+                        ApplyResponsiveLayout(_windowWidth);
+                    }
+                    _ = OpenArtistAsync(bid, name);
+                },
+                style: bodyStyle));
+        }
+    }
+
+    // ==================== PLAYER COVER CLICK -> 2-COLUMN SONG DETAILS MODAL ====================
+    private void CoverBorder_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (_currentTrack is null) return;
+        AnimateCoverHoverScale(1.02);
+    }
+
+    private void CoverBorder_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        AnimateCoverHoverScale(1.0);
+    }
+
+    private void AnimateCoverHoverScale(double toScale)
+    {
+        try
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var dur = new Duration(TimeSpan.FromMilliseconds(160));
+            var sb = new Storyboard();
+
+            var sx = new DoubleAnimation { To = toScale, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sx, CoverTransform);
+            Storyboard.SetTargetProperty(sx, "ScaleX");
+            sb.Children.Add(sx);
+
+            var sy = new DoubleAnimation { To = toScale, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sy, CoverTransform);
+            Storyboard.SetTargetProperty(sy, "ScaleY");
+            sb.Children.Add(sy);
+
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private void CoverBorder_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_currentTrack is null) return;
+        _ = ShowTrackInfoDialogAsync(_currentTrack);
+    }
+
+    private async Task ShowTrackInfoDialogAsync(TrackDto track)
+    {
+        if (_dialogOpen || Content?.XamlRoot is null) return;
+        _dialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = L10n.Get("track_info_title"),
+                CloseButtonText = L10n.Get("close"),
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot
+            };
+            dialog.Resources["ContentDialogMaxWidth"] = 660.0;
+
+            bool compactDialog = _windowWidth < 700;
+            double artSize = compactDialog ? 168.0 : 220.0;
+
+            var artBorder = new Border
+            {
+                Width = artSize,
+                Height = artSize,
+                CornerRadius = new CornerRadius(12),
+                VerticalAlignment = VerticalAlignment.Top,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1)
+            };
+            var artUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
+                ? track.HighResThumbnailUrl
+                : track.ThumbnailUrl;
+            if (Uri.TryCreate(artUrl, UriKind.Absolute, out var artUri))
+            {
+                artBorder.Child = new Image { Source = new BitmapImage(artUri), Stretch = Stretch.UniformToFill };
+            }
+            else
+            {
+                artBorder.Child = new FontIcon
+                {
+                    Glyph = "\uEC4F",
+                    FontSize = 56,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+            }
+
+            var detailsStack = new StackPanel { Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+
+            // Title + Explicit pill
+            var titleStack = new StackPanel { Spacing = 4 };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = track.Title,
+                Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 3
+            });
+            if (track.IsExplicit)
+            {
+                titleStack.Children.Add(new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    Child = new TextBlock
+                    {
+                        Text = L10n.Get("explicit_label"),
+                        Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                        Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                    }
+                });
+            }
+            detailsStack.Children.Add(titleStack);
+
+            Grid BuildInfoRowWithContent(string glyph, string label, UIElement valueElement)
+            {
+                var row = new Grid { ColumnSpacing = 10 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var icon = new FontIcon
+                {
+                    Glyph = glyph,
+                    FontSize = 14,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                };
+                var textCol = new StackPanel { Spacing = 2 };
+                textCol.Children.Add(new TextBlock
+                {
+                    Text = label,
+                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"]
+                });
+                textCol.Children.Add(valueElement);
+
+                Grid.SetColumn(icon, 0);
+                Grid.SetColumn(textCol, 1);
+                row.Children.Add(icon);
+                row.Children.Add(textCol);
+                return row;
+            }
+
+            var bodyStyle = (Style)Application.Current.Resources["BodyTextBlockStyle"];
+            var secondaryBrush = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+
+            // Individual clickable Artist links (supports 1, 2, 3+ collaborating artists!)
+            var modalArtists = GetArtistLinks(track);
+            if (modalArtists.Count > 0)
+            {
+                var artistsWrap = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0 };
+                for (int i = 0; i < modalArtists.Count; i++)
+                {
+                    if (i > 0)
+                    {
+                        artistsWrap.Children.Add(new TextBlock
+                        {
+                            Text = ", ",
+                            Style = bodyStyle,
+                            Foreground = secondaryBrush,
+                            VerticalAlignment = VerticalAlignment.Center
+                        });
+                    }
+                    var (aName, aBid) = modalArtists[i];
+                    artistsWrap.Children.Add(BuildInteractiveMetaLink(
+                        aName,
+                        () =>
+                        {
+                            dialog.Hide();
+                            _ = OpenArtistAsync(aBid, aName);
+                        },
+                        style: bodyStyle));
+                }
+                detailsStack.Children.Add(BuildInfoRowWithContent("\uE77B", L10n.Get("info_artist"), artistsWrap));
+            }
+
+            // Clickable Album row (resolves album title & ID automatically if not attached to the track yet!)
+            var albumValueHost = new Grid();
+            if (!string.IsNullOrWhiteSpace(track.Album))
+            {
+                var albumLink = BuildInteractiveMetaLink(
+                    track.Album,
+                    () =>
+                    {
+                        dialog.Hide();
+                        _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId);
+                    },
+                    style: bodyStyle);
+                albumLink.TextWrapping = TextWrapping.Wrap;
+                albumLink.MaxLines = 2;
+                albumValueHost.Children.Add(albumLink);
+            }
+            else
+            {
+                var loadingAlbumText = new TextBlock
+                {
+                    Text = "…",
+                    Style = bodyStyle,
+                    Foreground = secondaryBrush
+                };
+                albumValueHost.Children.Add(loadingAlbumText);
+
+                // Resolve album metadata asynchronously while the modal is open
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        string? albId = track.AlbumBrowseId;
+                        if (string.IsNullOrEmpty(albId))
+                        {
+                            var (resolvedId, _) = await CoreBridge.ResolveAlbumBrowseIdAsync(
+                                track.VideoId, track.Title, track.Artist, track.Album);
+                            albId = resolvedId;
+                        }
+                        if (string.IsNullOrEmpty(albId)) return;
+
+                        var (col, _) = await CoreBridge.GetCollectionAsync(albId);
+                        string albTitle = !string.IsNullOrWhiteSpace(col?.Title) ? col!.Title : L10n.Get("album_label");
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            albumValueHost.Children.Clear();
+                            var link = BuildInteractiveMetaLink(
+                                albTitle,
+                                () =>
+                                {
+                                    dialog.Hide();
+                                    _ = OpenCollectionAsync(albId, albTitle, highlightVideoId: track.VideoId);
+                                },
+                                style: bodyStyle);
+                            link.TextWrapping = TextWrapping.Wrap;
+                            link.MaxLines = 2;
+                            albumValueHost.Children.Add(link);
+                        });
+                    }
+                    catch { }
+                });
+            }
+            detailsStack.Children.Add(BuildInfoRowWithContent("\uE93C", L10n.Get("info_album"), albumValueHost));
+
+            string durText = !string.IsNullOrWhiteSpace(track.DurationText)
+                ? track.DurationText
+                : (_durationSecs > 1 ? FormatTime(_durationSecs) : "—");
+            detailsStack.Children.Add(BuildInfoRowWithContent(
+                "\uE823",
+                L10n.Get("info_duration"),
+                new TextBlock { Text = durText, Style = bodyStyle }));
+
+            if (!string.IsNullOrWhiteSpace(_currentQualityLabel))
+            {
+                detailsStack.Children.Add(BuildInfoRowWithContent(
+                    "\uE7F6",
+                    L10n.Get("info_quality"),
+                    new TextBlock { Text = _currentQualityLabel, Style = bodyStyle }));
+            }
+
+            if (compactDialog)
+            {
+                var vStack = new StackPanel { Spacing = 16 };
+                vStack.Children.Add(artBorder);
+                vStack.Children.Add(detailsStack);
+                dialog.Content = vStack;
+            }
+            else
+            {
+                var hGrid = new Grid { ColumnSpacing = 22, MinWidth = 480 };
+                hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(artSize) });
+                hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(artBorder, 0);
+                Grid.SetColumn(detailsStack, 1);
+                hGrid.Children.Add(artBorder);
+                hGrid.Children.Add(detailsStack);
+                dialog.Content = hGrid;
+            }
+
+            await dialog.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"ShowTrackInfoDialog error: {ex.Message}");
+        }
+        finally
+        {
+            _dialogOpen = false;
+        }
     }
 
     // ==================== RIGHT-CLICK CONTEXT MENUS & PLAYLIST CREATOR / EDITOR ====================
@@ -2716,6 +4195,13 @@ public sealed partial class MainWindow : Window
             Icon = new FontIcon { Glyph = "\uE768" }
         };
         playNow.Click += (_, _) => _ = PlayTrackAsync(track, resetQueue: true);
+
+        var startRadio = new MenuFlyoutItem
+        {
+            Text = L10n.Get("ctx_start_radio"),
+            Icon = new FontIcon { Glyph = "\uE93E" }
+        };
+        startRadio.Click += (_, _) => _ = StartSongRadioAsync(track);
 
         var playNext = new MenuFlyoutItem
         {
@@ -2739,6 +4225,47 @@ public sealed partial class MainWindow : Window
             _queue.Add(track);
             ShowToast(L10n.Get("added_to_queue"));
         };
+
+        var goToAlbum = new MenuFlyoutItem
+        {
+            Text = L10n.Get("ctx_go_to_album"),
+            Icon = new FontIcon { Glyph = "\uE93C" }
+        };
+        goToAlbum.Click += (_, _) => _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId);
+
+        var ctxArtists = GetArtistLinks(track);
+        MenuFlyoutItemBase goToArtistEntry;
+        if (ctxArtists.Count > 1)
+        {
+            var artistSub = new MenuFlyoutSubItem
+            {
+                Text = L10n.Get("ctx_go_to_artist"),
+                Icon = new FontIcon { Glyph = "\uE77B" }
+            };
+            foreach (var (aName, aBid) in ctxArtists)
+            {
+                var item = new MenuFlyoutItem
+                {
+                    Text = aName,
+                    Icon = new FontIcon { Glyph = "\uE77B" }
+                };
+                item.Click += (_, _) => _ = OpenArtistAsync(aBid, aName);
+                artistSub.Items.Add(item);
+            }
+            goToArtistEntry = artistSub;
+        }
+        else
+        {
+            var single = ctxArtists.Count == 1 ? ctxArtists[0] : (Name: track.Artist ?? "", BrowseId: track.ArtistBrowseId);
+            var goToArtistItem = new MenuFlyoutItem
+            {
+                Text = L10n.Get("ctx_go_to_artist"),
+                Icon = new FontIcon { Glyph = "\uE77B" },
+                IsEnabled = !string.IsNullOrWhiteSpace(single.BrowseId) || !string.IsNullOrWhiteSpace(single.Name)
+            };
+            goToArtistItem.Click += (_, _) => _ = OpenArtistAsync(single.BrowseId, single.Name);
+            goToArtistEntry = goToArtistItem;
+        }
 
         var addPlaylistSub = new MenuFlyoutSubItem
         {
@@ -2793,7 +4320,11 @@ public sealed partial class MainWindow : Window
                             try
                             {
                                 var (ok, err) = await CoreBridge.AddToPlaylistAsync(targetPl.BrowseId, track.VideoId);
-                                if (ok) ShowToast($"{L10n.Get("added_to_playlist")}: {targetPl.Title}");
+                                if (ok)
+                                {
+                                    ClearRemovedPlaylistTrack(targetPl.BrowseId, track.VideoId);
+                                    ShowToast($"{L10n.Get("added_to_playlist")}: {targetPl.Title}");
+                                }
                                 else if (!string.IsNullOrEmpty(err)) ShowErrorToast(err);
                             }
                             catch (Exception ex)
@@ -2813,12 +4344,16 @@ public sealed partial class MainWindow : Window
         };
 
         flyout.Items.Add(playNow);
+        flyout.Items.Add(startRadio);
         flyout.Items.Add(playNext);
         flyout.Items.Add(addQueue);
         flyout.Items.Add(new MenuFlyoutSeparator());
+        flyout.Items.Add(goToAlbum);
+        flyout.Items.Add(goToArtistEntry);
+        flyout.Items.Add(new MenuFlyoutSeparator());
         flyout.Items.Add(addPlaylistSub);
 
-        if (!string.IsNullOrEmpty(editablePlaylistId) && !string.IsNullOrEmpty(track.SetVideoId))
+        if (!string.IsNullOrEmpty(editablePlaylistId))
         {
             flyout.Items.Add(new MenuFlyoutSeparator());
             var removeItem = new MenuFlyoutItem
@@ -2830,12 +4365,25 @@ public sealed partial class MainWindow : Window
             {
                 try
                 {
-                    var (ok, err) = await CoreBridge.RemoveFromPlaylistAsync(editablePlaylistId, track.VideoId, track.SetVideoId);
-                    if (ok && !string.IsNullOrEmpty(_activeCollectionBrowseId))
+                    var (ok, err) = await CoreBridge.RemoveFromPlaylistAsync(
+                        editablePlaylistId, track.VideoId, track.SetVideoId ?? string.Empty);
+                    if (ok)
                     {
                         _libraryCache = null;
+                        RecordRemovedPlaylistTrack(editablePlaylistId, track);
                         ShowToast(L10n.Get("removed_from_playlist"));
-                        _ = OpenCollectionAsync(_activeCollectionBrowseId, _activeCollection?.Title ?? "");
+
+                        if (_activePage == "collection" && _activeCollection is not null
+                            && NormalizePlaylistKey(_activeCollection.PlaylistId) == NormalizePlaylistKey(editablePlaylistId))
+                        {
+                            var updatedTracks = _activeCollection.Tracks
+                                .Where(t => !string.IsNullOrEmpty(track.SetVideoId)
+                                    ? t.SetVideoId != track.SetVideoId
+                                    : t.VideoId != track.VideoId)
+                                .ToList();
+                            _activeCollection = _activeCollection with { Tracks = updatedTracks };
+                            RenderCollectionDetail(_activeCollection, PageTransitionKind.None);
+                        }
                     }
                     else if (!string.IsNullOrEmpty(err))
                     {
@@ -3154,6 +4702,8 @@ public sealed partial class MainWindow : Window
                     if (playIdx >= 0)
                     {
                         _currentTrack = track;
+        _currentQualityLabel = string.Empty;
+        UpdateRenderedTrackRowsNowPlaying();
                         _queueIndex = playIdx;
                         UpdateQueueActiveHighlight();
                         _ = PlayTrackAsync(track, resetQueue: false);
@@ -3332,27 +4882,141 @@ public sealed partial class MainWindow : Window
         finally { _dialogOpen = false; }
     }
 
-    private async void ShowToast(string message)
+    private void ToastCloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        _toastGen++;
+        HideToastAnimated();
+    }
+
+    private void ShowToast(string message) =>
+        _ = ShowAnimatedToastAsync(null, message ?? string.Empty, isError: false);
+
+    private void ShowErrorToast(string message) =>
+        _ = ShowAnimatedToastAsync(L10n.Get("connection_error"), message ?? string.Empty, isError: true);
+
+    private async Task ShowAnimatedToastAsync(string? title, string message, bool isError)
     {
         try
         {
             long gen = ++_toastGen;
-            ToastInfoBar.Severity = InfoBarSeverity.Success;
-            ToastInfoBar.Title = "";
-            ToastInfoBar.Message = message ?? "";
-            ToastInfoBar.IsOpen = true;
-            await Task.Delay(2600);
-            if (gen == _toastGen) ToastInfoBar.IsOpen = false;
+
+            if (isError)
+            {
+                ToastIconBadge.Background = new SolidColorBrush(ColorHelper.FromArgb(48, 248, 113, 113));
+                ToastIcon.Glyph = "\uEA39";
+                ToastIcon.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 252, 165, 165));
+                ToastHost.BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(90, 248, 113, 113));
+            }
+            else
+            {
+                ToastIconBadge.Background = new SolidColorBrush(ColorHelper.FromArgb(44, 52, 211, 153));
+                ToastIcon.Glyph = "\uE73E";
+                ToastIcon.Foreground = new SolidColorBrush(ColorHelper.FromArgb(255, 110, 231, 183));
+                ToastHost.BorderBrush = new SolidColorBrush(ColorHelper.FromArgb(54, 255, 255, 255));
+            }
+
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                ToastTitleText.Text = title;
+                ToastTitleText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ToastTitleText.Visibility = Visibility.Collapsed;
+            }
+            ToastMessageText.Text = message;
+
+            _toastStoryboard?.Stop();
+            _toastStoryboard = null;
+
+            ToastHost.Visibility = Visibility.Visible;
+            ToastHost.Opacity = 0;
+            ToastTransform.TranslateY = 24;
+            ToastTransform.ScaleX = 0.94;
+            ToastTransform.ScaleY = 0.94;
+
+            var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation { From = 0, To = 1, Duration = new Duration(TimeSpan.FromMilliseconds(200)), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            Storyboard.SetTarget(op, ToastHost);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            var ty = new DoubleAnimation { From = 24, To = 0, Duration = new Duration(TimeSpan.FromMilliseconds(280)), EasingFunction = ease };
+            Storyboard.SetTarget(ty, ToastTransform);
+            Storyboard.SetTargetProperty(ty, "TranslateY");
+            sb.Children.Add(ty);
+
+            var sx = new DoubleAnimation { From = 0.94, To = 1.0, Duration = new Duration(TimeSpan.FromMilliseconds(280)), EasingFunction = ease };
+            Storyboard.SetTarget(sx, ToastTransform);
+            Storyboard.SetTargetProperty(sx, "ScaleX");
+            sb.Children.Add(sx);
+
+            var sy = new DoubleAnimation { From = 0.94, To = 1.0, Duration = new Duration(TimeSpan.FromMilliseconds(280)), EasingFunction = ease };
+            Storyboard.SetTarget(sy, ToastTransform);
+            Storyboard.SetTargetProperty(sy, "ScaleY");
+            sb.Children.Add(sy);
+
+            _toastStoryboard = sb;
+            sb.Begin();
+
+            await Task.Delay(isError ? 4500 : 2800);
+            if (gen == _toastGen)
+            {
+                HideToastAnimated();
+            }
         }
         catch { }
     }
 
-    private void ShowErrorToast(string message)
+    private void HideToastAnimated()
     {
-        ToastInfoBar.Severity = InfoBarSeverity.Error;
-        ToastInfoBar.Title = L10n.Get("connection_error");
-        ToastInfoBar.Message = message ?? "";
-        ToastInfoBar.IsOpen = true;
+        try
+        {
+            if (ToastHost.Visibility != Visibility.Visible) return;
+
+            _toastStoryboard?.Stop();
+            _toastStoryboard = null;
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var dur = new Duration(TimeSpan.FromMilliseconds(190));
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation { From = ToastHost.Opacity, To = 0, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(op, ToastHost);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            var ty = new DoubleAnimation { From = ToastTransform.TranslateY, To = 16, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(ty, ToastTransform);
+            Storyboard.SetTargetProperty(ty, "TranslateY");
+            sb.Children.Add(ty);
+
+            var sx = new DoubleAnimation { From = ToastTransform.ScaleX, To = 0.96, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sx, ToastTransform);
+            Storyboard.SetTargetProperty(sx, "ScaleX");
+            sb.Children.Add(sx);
+
+            var sy = new DoubleAnimation { From = ToastTransform.ScaleY, To = 0.96, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sy, ToastTransform);
+            Storyboard.SetTargetProperty(sy, "ScaleY");
+            sb.Children.Add(sy);
+
+            long hideGen = _toastGen;
+            sb.Completed += (_, _) =>
+            {
+                if (hideGen == _toastGen)
+                    ToastHost.Visibility = Visibility.Collapsed;
+            };
+
+            _toastStoryboard = sb;
+            sb.Begin();
+        }
+        catch
+        {
+            ToastHost.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void RenderEmptyMessage(string msg)
@@ -3396,11 +5060,11 @@ public sealed partial class MainWindow : Window
         _ = PlayTrackAsync(targetTrack, resetQueue: false);
     }
 
-    private async Task PlayTrackAsync(TrackDto track, bool resetQueue)
+    private async Task PlayTrackAsync(TrackDto track, bool resetQueue, double startSecs = 0)
     {
         try
         {
-            await PlayTrackCoreAsync(track, resetQueue);
+            await PlayTrackCoreAsync(track, resetQueue, startSecs);
         }
         catch (Exception ex)
         {
@@ -3410,7 +5074,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task PlayTrackCoreAsync(TrackDto track, bool resetQueue)
+    private async Task PlayTrackCoreAsync(TrackDto track, bool resetQueue, double startSecs = 0)
     {
         if (track is null || string.IsNullOrWhiteSpace(track.VideoId)) return;
 
@@ -3423,13 +5087,17 @@ public sealed partial class MainWindow : Window
         long playGen = ++_playGeneration;
         var title = track.Title ?? "";
         var artist = track.Artist ?? "";
-        AudioQualityHelper.LogDiagnostic($"PlayTrack [{track.VideoId}] '{title}' (signedIn={_account.SignedIn}, quality={_settings.AudioQuality}, premium={ShouldUsePremiumMaxAudio()})");
+        double clampedStart = Math.Max(0, startSecs);
+        _restoredPendingSeekSecs = 0;
+        AudioQualityHelper.LogDiagnostic($"PlayTrack [{track.VideoId}] '{title}' (signedIn={_account.SignedIn}, quality={_settings.AudioQuality}, premium={ShouldUsePremiumMaxAudio()}, start={clampedStart:0.0}s)");
 
         _currentTrack = track;
+        _currentQualityLabel = string.Empty;
+        UpdateRenderedTrackRowsNowPlaying();
         _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : 1;
-        SeekSlider.Maximum = _durationSecs;
-        SeekSlider.Value = 0;
-        CurrentTimeText.Text = "0:00";
+        SeekSlider.Maximum = Math.Max(1, _durationSecs);
+        SeekSlider.Value = Math.Clamp(clampedStart, 0, Math.Max(1, _durationSecs));
+        CurrentTimeText.Text = FormatTime(clampedStart);
         TotalTimeText.Text = !string.IsNullOrEmpty(track.DurationText) ? track.DurationText : FormatTime(_durationSecs);
 
         _recentTracks.RemoveAll(t => t.VideoId == track.VideoId);
@@ -3457,7 +5125,7 @@ public sealed partial class MainWindow : Window
         }
 
         TrackTitleText.Text = title;
-        TrackArtistText.Text = artist;
+        PopulateTrackArtistsPanel(track);
         CompactTitleText.Text = title;
         CompactArtistText.Text = artist;
         CompactProgressBar.Value = 0;
@@ -3564,7 +5232,7 @@ public sealed partial class MainWindow : Window
 
             if (ready)
             {
-                await host.PlayVideoAsync(track.VideoId, _volume, _isMuted);
+                await host.PlayVideoAsync(track.VideoId, _volume, _isMuted, clampedStart);
                 if (playGen != _playGeneration) return;
 
                 // Watchdog ONLY triggers if track NEVER started playing (status still "loading") — NEVER interrupts user pause!
@@ -3607,6 +5275,8 @@ public sealed partial class MainWindow : Window
                 AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow not ready for {track.VideoId} -> Rust WASAPI");
                 _usePremiumWebAudio = false;
                 var (_, playErr) = await CoreBridge.PlayAsync(track.VideoId, track.DurationSecs);
+                if (playGen == _playGeneration && string.IsNullOrEmpty(playErr) && clampedStart > 1.0)
+                    CoreBridge.Seek(clampedStart);
                 if (!string.IsNullOrEmpty(playErr) && playGen == _playGeneration)
                 {
                     PlaybackErrorBar.Message = playErr;
@@ -3620,12 +5290,16 @@ public sealed partial class MainWindow : Window
             await StopPremiumWebAudioAsync();
             if (playGen != _playGeneration) return;
             var (_, playErr) = await CoreBridge.PlayAsync(track.VideoId, track.DurationSecs);
+            if (playGen == _playGeneration && string.IsNullOrEmpty(playErr) && clampedStart > 1.0)
+                CoreBridge.Seek(clampedStart);
             if (!string.IsNullOrEmpty(playErr) && playGen == _playGeneration)
             {
                 PlaybackErrorBar.Message = playErr;
                 PlaybackErrorBar.IsOpen = true;
             }
         }
+
+        SavePlaybackSession();
 
         await lyricsTask;
 
@@ -3648,6 +5322,7 @@ public sealed partial class MainWindow : Window
                     _suppressQueueSync = false;
                 }
                 SyncQueueIndexAndRender();
+                SavePlaybackSession();
             }
         }
 
@@ -3665,11 +5340,15 @@ public sealed partial class MainWindow : Window
         _preloadedLyrics = null;
         _preloadedCover = null;
         _preloadedCoverUrl = null;
+        if (_premiumWindow is not null)
+            _ = _premiumWindow.ClearPreloadAsync();
     }
 
-    /// Automatically preloads ONLY the single next queued track into volatile RAM (audio bytes in Rust + lyrics + cover).
-    /// Zero files written to disk; automatically evicted when skipped, reordered, or closed.
-    private void ScheduleNextTrackPreload(int delayMs = 2200)
+    /// Automatically preloads ONLY the single next queued track into volatile RAM:
+    /// - Premium mode: preloads /youtubei/v1/player 256kbps metadata + warms first 256KB stream chunk in WebView2 RAM!
+    /// - Rust mode: preloads decoded audio bytes in Rust volatile RAM!
+    /// - Both modes: preloads lyrics + high-res cover art in RAM. Zero disk writes!
+    private void ScheduleNextTrackPreload(int delayMs = 1200)
     {
         int nextIdx = QueueHelper.PeekNextTrackIndex(_queue.Count, _queueIndex, _shuffle, _repeatMode);
         if (nextIdx < 0 || nextIdx >= _queue.Count) return;
@@ -3686,7 +5365,7 @@ public sealed partial class MainWindow : Window
         var nextCoverUrl = !string.IsNullOrEmpty(nextTrack.HighResThumbnailUrl)
             ? nextTrack.HighResThumbnailUrl
             : nextTrack.ThumbnailUrl;
-        bool preloadRustAudio = !ShouldUsePremiumMaxAudio();
+        bool usePremiumPreload = ShouldUsePremiumMaxAudio();
 
         _ = Task.Run(async () =>
         {
@@ -3695,9 +5374,19 @@ public sealed partial class MainWindow : Window
                 if (delayMs > 0) await Task.Delay(delayMs);
                 if (preloadGen != _preloadGeneration) return;
 
-                // 1. Preload next audio stream into Rust volatile RAM (only when using Rust WASAPI engine)
-                if (preloadRustAudio)
+                // 1. Preload next audio stream into volatile RAM (Premium WebView2 OR Rust WASAPI!)
+                if (usePremiumPreload)
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (preloadGen == _preloadGeneration && _premiumWindow is not null)
+                            _ = _premiumWindow.PreloadVideoAsync(nextVid);
+                    });
+                }
+                else
+                {
                     CoreBridge.PreloadAudio(nextVid);
+                }
 
                 // 2. Preload synced/plain lyrics into RAM
                 var lyrics = await CoreBridge.GetLyricsAsync(nextVid, nextTitle, nextArtist, nextDur);
@@ -3947,10 +5636,16 @@ public sealed partial class MainWindow : Window
             _ = _premiumWindow.PauseAsync();
         }
         else CoreBridge.Pause();
+        SavePlaybackSession();
     }
 
     private void ResumeCurrent()
     {
+        if (_playbackStatus == "stopped" && _currentTrack is not null)
+        {
+            _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
+            return;
+        }
         if (_usePremiumWebAudio && _premiumWindow is not null)
         {
             _premiumLastTick = Stopwatch.GetTimestamp();
@@ -3964,6 +5659,12 @@ public sealed partial class MainWindow : Window
 
     private void SeekCurrent(double secs)
     {
+        if (_playbackStatus == "stopped" && _currentTrack is not null)
+        {
+            _restoredPendingSeekSecs = Math.Max(0, secs);
+            SavePlaybackSession();
+            return;
+        }
         if (_usePremiumWebAudio && _premiumWindow is not null)
         {
             _premiumLastPos = secs;
@@ -3971,6 +5672,7 @@ public sealed partial class MainWindow : Window
             _ = _premiumWindow.SeekAsync(secs);
         }
         else CoreBridge.Seek(secs);
+        SavePlaybackSession();
     }
 
     private void PlayerModeBar_SelectionChanged(FluentTabBar sender, FluentTabSelectionChangedEventArgs args)
@@ -3995,7 +5697,7 @@ public sealed partial class MainWindow : Window
     {
         if (_playbackStatus == "playing") PauseCurrent();
         else if (_playbackStatus == "paused") ResumeCurrent();
-        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false);
+        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
     }
 
     private void NextButton_Click(object sender, RoutedEventArgs e) => PlayNextTrack();
@@ -4006,6 +5708,15 @@ public sealed partial class MainWindow : Window
         int next = QueueHelper.ComputeNextIndex(_queue.Count, _queueIndex, _shuffle, _repeatMode, n => Random.Shared.Next(n));
         if (next < 0 || next >= _queue.Count)
         {
+            // End of queue: automatically start a radio seeded from previously played songs!
+            var seed = _currentTrack
+                ?? (_queue.Count > 0 ? _queue[^1] : null)
+                ?? _recentTracks.FirstOrDefault();
+            if (seed is not null && !string.IsNullOrWhiteSpace(seed.VideoId) && !_autoRadioLoading)
+            {
+                _ = StartAutoRadioFromHistoryAsync(seed);
+                return;
+            }
             PauseCurrent();
             return;
         }
@@ -4014,6 +5725,64 @@ public sealed partial class MainWindow : Window
         _queueIndex = next;
         UpdateQueueActiveHighlight();
         _ = PlayTrackAsync(target, resetQueue: false);
+    }
+
+    private async Task StartAutoRadioFromHistoryAsync(TrackDto seed)
+    {
+        if (_autoRadioLoading) return;
+        _autoRadioLoading = true;
+        try
+        {
+            var radioTracks = await CoreBridge.GetUpNextAsync(seed.VideoId);
+            if (radioTracks.Count == 0)
+            {
+                PauseCurrent();
+                return;
+            }
+
+            // Prefer fresh tracks not already played in the current queue / recent history
+            var playedIds = new HashSet<string>(
+                _queue.Select(t => t.VideoId).Concat(_recentTracks.Select(t => t.VideoId)),
+                StringComparer.Ordinal);
+            var fresh = radioTracks
+                .Where(t => !string.IsNullOrWhiteSpace(t.VideoId) && !playedIds.Contains(t.VideoId))
+                .ToList();
+            if (fresh.Count == 0)
+                fresh = radioTracks.Where(t => !string.IsNullOrWhiteSpace(t.VideoId) && t.VideoId != seed.VideoId).ToList();
+            if (fresh.Count == 0)
+            {
+                PauseCurrent();
+                return;
+            }
+
+            int firstNewIndex = _queue.Count;
+            _suppressQueueSync = true;
+            try
+            {
+                foreach (var rt in fresh)
+                    _queue.Add(rt);
+            }
+            finally
+            {
+                _suppressQueueSync = false;
+            }
+
+            _queueIndex = firstNewIndex;
+            var nextTrack = _queue[firstNewIndex];
+            _currentTrack = nextTrack;
+            SyncQueueIndexAndRender();
+            ShowToast(L10n.Get("auto_radio_started"));
+            await PlayTrackAsync(nextTrack, resetQueue: false);
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"StartAutoRadioFromHistory error: {ex.Message}");
+            PauseCurrent();
+        }
+        finally
+        {
+            _autoRadioLoading = false;
+        }
     }
 
     private void PlayPrevTrack()
@@ -4092,6 +5861,7 @@ public sealed partial class MainWindow : Window
         VolumePercentText.Text = _isMuted ? "0%" : $"{(int)Math.Round(_volume)}%";
         CoreBridge.SetVolume(_isMuted ? 0f : (float)(_volume / 100.0));
         _ = SyncPremiumAudioVolumeAsync();
+        SavePlaybackSession();
     }
 
     private static string FormatTime(double secs)

@@ -15,6 +15,10 @@ public class LocalizationTests
         "q_max", "q_high", "q_normal", "q_low", "ctx_play_now", "ctx_play_next",
         "ctx_add_queue", "ctx_add_playlist", "ctx_remove_playlist", "ctx_remove_queue",
         "new_playlist", "edit_playlist", "delete_playlist", "removed_from_playlist",
+        "ctx_start_radio", "ctx_go_to_album", "ctx_go_to_artist", "radio_started", "auto_radio_started",
+        "album_not_found", "artist_not_found", "artist_top_songs",
+        "track_info_title", "track_info_tooltip", "info_artist", "info_album",
+        "info_duration", "info_quality", "info_id", "explicit_label", "close",
         "settings_close_to_tray", "settings_close_to_tray_desc", "toggle_on", "toggle_off",
         "tray_open", "tray_play", "tray_pause", "tray_exit"
     ];
@@ -283,6 +287,116 @@ public class CoreBridgeIntegrationTests
         finally
         {
             CoreBridge.SaveSettings(original);
+        }
+    }
+
+    [Fact]
+    public async Task RustBridge_TrackHasArtistAndAlbumLinks_AndArtistPageLoads()
+    {
+        CoreBridge.Init();
+        var (tracks, searchErr) = await CoreBridge.SearchAsync("Daft Punk Instant Crush", "songs");
+        Assert.Null(searchErr);
+        Assert.NotNull(tracks);
+        var first = tracks!.First();
+
+        // Artist page loads cleanly via browseId (or fallback artist name)
+        var (artist, artistErr) = await CoreBridge.GetArtistAsync(first.ArtistBrowseId, first.Artist);
+        Assert.Null(artistErr);
+        Assert.NotNull(artist);
+        Assert.False(string.IsNullOrWhiteSpace(artist!.Name));
+        Assert.NotEmpty(artist.TopSongs);
+
+        // Album browse ID resolves cleanly (direct or via fallback)
+        var albumId = first.AlbumBrowseId;
+        if (string.IsNullOrEmpty(albumId))
+        {
+            var (resolved, albErr) = await CoreBridge.ResolveAlbumBrowseIdAsync(
+                first.VideoId, first.Title, first.Artist, first.Album);
+            Assert.Null(albErr);
+            albumId = resolved;
+        }
+        Assert.False(string.IsNullOrEmpty(albumId));
+        Assert.StartsWith("MPREb", albumId);
+    }
+
+    [Fact]
+    public void PlaybackStateStore_SavesAndRestoresQueueTrackAndExactPosition()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"melos_test_state_{Guid.NewGuid():N}.json");
+        try
+        {
+            var t1 = new TrackDto("vid_1", null, "Song 1", "Artist 1", "Album 1", 210, "3:30", "https://img/1", "https://img/1h", false, null, null, "UC1", "MPREb_1");
+            var t2 = new TrackDto("vid_2", null, "Song 2", "Artist 2", "Album 2", 185, "3:05", "https://img/2", "https://img/2h", true, null, null, "UC2", "MPREb_2");
+            var state = new SavedPlaybackStateDto(
+                Queue: new List<TrackDto> { t1, t2 },
+                QueueIndex: 1,
+                CurrentTrack: t2,
+                PositionSecs: 74.5,
+                DurationSecs: 185.0,
+                Volume: 62.5,
+                IsMuted: false,
+                Shuffle: true,
+                RepeatMode: 1);
+
+            PlaybackStateStore.Save(state, tempFile);
+            var loaded = PlaybackStateStore.Load(tempFile);
+
+            Assert.NotNull(loaded);
+            Assert.Equal(2, loaded!.Queue.Count);
+            Assert.Equal(1, loaded.QueueIndex);
+            Assert.Equal("vid_2", loaded.CurrentTrack?.VideoId);
+            Assert.Equal("UC2", loaded.CurrentTrack?.ArtistBrowseId);
+            Assert.Equal("MPREb_2", loaded.CurrentTrack?.AlbumBrowseId);
+            Assert.Equal(74.5, loaded.PositionSecs);
+            Assert.Equal(185.0, loaded.DurationSecs);
+            Assert.Equal(62.5, loaded.Volume);
+            Assert.False(loaded.IsMuted);
+            Assert.True(loaded.Shuffle);
+            Assert.Equal(1, loaded.RepeatMode);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void Localization_All20StoreLanguages_CompleteAndNormalized()
+    {
+        Assert.Equal(20, L10n.SupportedLanguages.Count);
+        Assert.True(L10n.AllKeys.Count >= 100, $"Expected >=100 keys, got {L10n.AllKeys.Count}");
+
+        var saved = L10n.Lang;
+        try
+        {
+            foreach (var lang in L10n.SupportedLanguages)
+            {
+                L10n.Lang = lang.Code;
+                Assert.Equal(lang.Code, L10n.Lang);
+                Assert.False(string.IsNullOrWhiteSpace(lang.NativeName));
+                Assert.False(string.IsNullOrWhiteSpace(L10n.GetYouTubeHl(lang.Code)));
+                Assert.Equal(lang.Code == "ar", L10n.IsRtl(lang.Code));
+
+                foreach (var key in L10n.AllKeys)
+                {
+                    var val = L10n.Get(key);
+                    Assert.False(string.IsNullOrWhiteSpace(val), $"Empty translation for ({lang.Code}, {key})");
+                    Assert.NotEqual(key, val);
+                }
+            }
+
+            // Regional Windows culture normalization
+            Assert.Equal("zh-CN", L10n.NormalizeLanguage("zh-Hans-CN"));
+            Assert.Equal("zh-TW", L10n.NormalizeLanguage("zh-Hant-HK"));
+            Assert.Equal("es", L10n.NormalizeLanguage("es-CO"));
+            Assert.Equal("pt", L10n.NormalizeLanguage("pt-BR"));
+            Assert.Equal("ar", L10n.NormalizeLanguage("ar-SA"));
+            Assert.Equal("ja", L10n.NormalizeLanguage("ja-JP"));
+            Assert.Equal("en", L10n.NormalizeLanguage("xx-ZZ"));
+        }
+        finally
+        {
+            L10n.Lang = saved;
         }
     }
 }
