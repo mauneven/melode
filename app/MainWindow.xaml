@@ -12,18 +12,19 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Hidden WebView2 host for Premium 256 kbps audio (collapsed immediately after init so it NEVER steals focus/scroll!) -->
+        <!-- Off-canvas WebView2 host for Premium 256 kbps audio (Visible so Chromium never suspends audio, off-canvas & non-hit-testable so it never steals mouse/scroll) -->
         <WebView2 x:Name="PremiumAudioHost"
                   Grid.Column="0"
-                  Width="1"
-                  Height="1"
+                  Width="2"
+                  Height="2"
+                  Margin="-200,-200,0,0"
                   Opacity="0"
                   IsHitTestVisible="False"
                   HorizontalAlignment="Left"
                   VerticalAlignment="Top" />
 
         <!-- ==================== LEFT SIDEBAR BAR (Resizable Windows 11 Rail) ==================== -->
-        <Grid Grid.Column="0" Padding="14,0,8,12">
+        <Grid Grid.Column="0" Background="Transparent" Padding="14,0,8,12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="52" />
                 <RowDefinition Height="*" />
@@ -131,7 +132,7 @@
             </Grid>
 
             <!-- STAGE 2: Huge Cinematic Smooth Animated Synced Lyrics -->
-            <Grid x:Name="LyricsStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="10" Padding="4,4">
+            <Grid x:Name="LyricsStage" Grid.Row="1" Background="Transparent" Visibility="Collapsed" RowSpacing="10" Padding="4,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -185,6 +186,7 @@
                                TextAlignment="Center"
                                Margin="16" />
                     <ScrollViewer x:Name="LyricsScrollViewer"
+                                  Background="Transparent"
                                   VerticalScrollMode="Enabled"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollMode="Disabled"
@@ -192,6 +194,7 @@
                                   BringIntoViewOnFocusChange="False"
                                   Visibility="Collapsed">
                         <StackPanel x:Name="LyricsLinesPanel"
+                                    Background="Transparent"
                                     Spacing="14"
                                     Padding="4,40,12,220" />
                     </ScrollViewer>
@@ -199,7 +202,7 @@
             </Grid>
 
             <!-- STAGE 3: Up Next Queue (with Album Cover Thumbnails on the Left!) -->
-            <Grid x:Name="QueueStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
+            <Grid x:Name="QueueStage" Grid.Row="1" Background="Transparent" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -210,6 +213,7 @@
                            Margin="6,0" />
                 <ListView x:Name="QueueListView"
                           Grid.Row="1"
+                          Background="Transparent"
                           SelectionMode="Single"
                           IsItemClickEnabled="True"
                           CanReorderItems="True"
@@ -587,12 +591,13 @@
                                  Canvas.ZIndex="12" />
 
                         <ScrollViewer x:Name="MainContentScroll"
+                                      Background="Transparent"
                                       VerticalScrollMode="Enabled"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollMode="Disabled"
                                       HorizontalScrollBarVisibility="Disabled"
                                       BringIntoViewOnFocusChange="False">
-                            <StackPanel x:Name="MainContentStack" Spacing="24" Padding="0,0,12,28" />
+                            <StackPanel x:Name="MainContentStack" Background="Transparent" Spacing="24" Padding="0,0,12,28" />
                         </ScrollViewer>
                     </Grid>
                 </Grid>
