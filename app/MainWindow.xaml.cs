@@ -40,6 +40,8 @@ public sealed partial class MainWindow : Window
     private string _playbackStatus = "stopped";
     private double _durationSecs;
     private double _restoredPendingSeekSecs;
+    private double _premiumResumeTargetSecs;
+    private DateTime _premiumResumeStartedAtUtc = DateTime.MinValue;
     private DateTime _lastStateSaveAt = DateTime.MinValue;
     private string _currentSearchQuery = string.Empty;
     private string _currentSearchFilter = "songs";
@@ -327,6 +329,7 @@ public sealed partial class MainWindow : Window
         _initialized = true;
 
         ApplyLocalization();
+        AppIdentity.ApplyWindowIdentity(mainHwnd, iconPath);
         InitializeSmtc();
 
         _account = CoreBridge.GetAccount();
@@ -411,7 +414,7 @@ public sealed partial class MainWindow : Window
     {
         if (_playbackStatus == "playing") PauseCurrent();
         else if (_playbackStatus == "paused") ResumeCurrent();
-        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
+        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs, isResume: true);
     }
 
     private void ExitApplication()
@@ -1008,6 +1011,8 @@ public sealed partial class MainWindow : Window
         IntPtr GetForWindow(IntPtr appWindow, [In] ref Guid riid);
     }
 
+    private DateTime _lastSmtcTimelineAt = DateTime.MinValue;
+
     private void InitializeSmtc()
     {
         try
@@ -1023,10 +1028,12 @@ public sealed partial class MainWindow : Window
                 Marshal.Release(ptr);
                 _smtc.IsPlayEnabled = true;
                 _smtc.IsPauseEnabled = true;
+                _smtc.IsStopEnabled = true;
                 _smtc.IsNextEnabled = true;
                 _smtc.IsPreviousEnabled = true;
                 _smtc.IsEnabled = true;
                 _smtc.ButtonPressed += Smtc_ButtonPressed;
+                _smtc.PlaybackPositionChangeRequested += Smtc_PlaybackPositionChangeRequested;
             }
         }
         catch { }
@@ -1040,30 +1047,77 @@ public sealed partial class MainWindow : Window
             {
                 case SystemMediaTransportControlsButton.Play: ResumeCurrent(); break;
                 case SystemMediaTransportControlsButton.Pause: PauseCurrent(); break;
+                case SystemMediaTransportControlsButton.Stop: PauseCurrent(); break;
                 case SystemMediaTransportControlsButton.Next: PlayNextTrack(); break;
                 case SystemMediaTransportControlsButton.Previous: PlayPrevTrack(); break;
             }
         });
     }
 
+    private void Smtc_PlaybackPositionChangeRequested(SystemMediaTransportControls sender, PlaybackPositionChangeRequestedEventArgs args)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            double targetSecs = Math.Clamp(args.RequestedPlaybackPosition.TotalSeconds, 0, Math.Max(1, _durationSecs));
+            SeekCurrent(targetSecs);
+            SeekSlider.Value = targetSecs;
+            CurrentTimeText.Text = FormatTime(targetSecs);
+            CompactProgressBar.Value = _durationSecs > 0 ? (targetSecs / _durationSecs) * 100.0 : 0;
+            UpdateSmtcTimeline(targetSecs, _durationSecs, force: true);
+        });
+    }
+
     private void UpdateSmtcMetadata(TrackDto track)
     {
-        _trayIcon?.UpdateTooltip(track.Title, track.Artist);
+        var artistLinks = GetArtistLinks(track);
+        string artistDisplay = artistLinks.Count > 0
+            ? string.Join(", ", artistLinks.Select(a => a.Name))
+            : (track.Artist ?? string.Empty);
+        string primaryArtist = artistLinks.Count > 0 ? artistLinks[0].Name : artistDisplay;
+
+        _trayIcon?.UpdateTooltip(track.Title, artistDisplay);
         if (_smtc is null) return;
         try
         {
             var updater = _smtc.DisplayUpdater;
+            updater.ClearAll();
             updater.Type = MediaPlaybackType.Music;
-            updater.MusicProperties.Title = track.Title;
-            updater.MusicProperties.Artist = track.Artist;
-            if (!string.IsNullOrEmpty(track.Album))
-                updater.MusicProperties.AlbumTitle = track.Album;
+            updater.AppMediaId = track.VideoId ?? string.Empty;
+            updater.MusicProperties.Title = track.Title ?? string.Empty;
+            updater.MusicProperties.Artist = artistDisplay;
+            updater.MusicProperties.AlbumArtist = primaryArtist;
+            updater.MusicProperties.AlbumTitle = track.Album ?? string.Empty;
             var thumbUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
                 ? track.HighResThumbnailUrl
                 : track.ThumbnailUrl;
             if (Uri.TryCreate(thumbUrl, UriKind.Absolute, out var uri))
                 updater.Thumbnail = RandomAccessStreamReference.CreateFromUri(uri);
             updater.Update();
+
+            if (track.DurationSecs > 0.5)
+                UpdateSmtcTimeline(SeekSlider.Value, track.DurationSecs, force: true);
+        }
+        catch { }
+    }
+
+    private void UpdateSmtcTimeline(double positionSecs, double durationSecs, bool force = false)
+    {
+        if (_smtc is null || durationSecs <= 0.5) return;
+        var now = DateTime.UtcNow;
+        if (!force && (now - _lastSmtcTimelineAt).TotalSeconds < 2.0) return;
+        _lastSmtcTimelineAt = now;
+        try
+        {
+            double clampedPos = Math.Clamp(positionSecs, 0, durationSecs);
+            var timeline = new SystemMediaTransportControlsTimelineProperties
+            {
+                StartTime = TimeSpan.Zero,
+                MinSeekTime = TimeSpan.Zero,
+                Position = TimeSpan.FromSeconds(clampedPos),
+                MaxSeekTime = TimeSpan.FromSeconds(durationSecs),
+                EndTime = TimeSpan.FromSeconds(durationSecs)
+            };
+            _smtc.UpdateTimelineProperties(timeline);
         }
         catch { }
     }
@@ -1080,6 +1134,7 @@ public sealed partial class MainWindow : Window
                 "loading" => MediaPlaybackStatus.Changing,
                 _ => MediaPlaybackStatus.Stopped
             };
+            UpdateSmtcTimeline(SeekSlider.Value, _durationSecs, force: true);
         }
         catch { }
     }
@@ -1128,19 +1183,36 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        _premiumLastPos = st.Pos;
+        double effectivePos = st.Pos;
+        if (_premiumResumeTargetSecs > 0.5)
+        {
+            bool landed = Math.Abs(st.Pos - _premiumResumeTargetSecs) <= 3.0;
+            bool timedOut = (DateTime.UtcNow - _premiumResumeStartedAtUtc).TotalSeconds > 6.0;
+            if (landed || timedOut)
+            {
+                _premiumResumeTargetSecs = 0;
+            }
+            else
+            {
+                // Hold the restored position until the player's seek actually lands (prevents a 0:00 flash!)
+                effectivePos = _premiumResumeTargetSecs;
+            }
+        }
+
+        _premiumLastPos = effectivePos;
         _premiumLastTick = Stopwatch.GetTimestamp();
 
         if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
         {
-            var clamped = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
+            var clamped = Math.Clamp(effectivePos, 0, Math.Max(1, _durationSecs));
             SeekSlider.Value = clamped;
-            CurrentTimeText.Text = FormatTime(st.Pos);
+            CurrentTimeText.Text = FormatTime(effectivePos);
             CompactProgressBar.Value = _durationSecs > 0 ? (clamped / _durationSecs) * 100.0 : 0;
+            UpdateSmtcTimeline(clamped, _durationSecs);
         }
 
         if (_syncedLines.Count > 0 && !_isDraggingSeek)
-            UpdateActiveLyricLine(st.Pos);
+            UpdateActiveLyricLine(effectivePos);
 
         if (st.Ended && !_premiumEndedHandled)
         {
@@ -2817,7 +2889,155 @@ public sealed partial class MainWindow : Window
             accountControl,
             compactSettings));
 
+        // ==================== ABOUT, LEGAL & OPEN SOURCE (MICROSOFT STORE READY) ====================
+        MainContentStack.Children.Add(new TextBlock
+        {
+            Text = L10n.Get("about_section"),
+            Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"],
+            Margin = new Thickness(0, 12, 0, 0)
+        });
+
+        // 5. About Melos + GitHub & Support Card
+        var appVersion = typeof(MainWindow).Assembly.GetName().Version;
+        var versionText = appVersion is not null ? $"v{appVersion.Major}.{appVersion.Minor}.{appVersion.Build}" : "v0.2.0";
+
+        var githubActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = compactSettings ? HorizontalAlignment.Left : HorizontalAlignment.Right
+        };
+        var githubBtn = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE8A7", FontSize = 13 },
+                    new TextBlock { Text = L10n.Get("open_github"), VerticalAlignment = VerticalAlignment.Center }
+                }
+            }
+        };
+        githubBtn.Click += (_, _) => OpenExternalUrl("https://github.com/mauneven/melos");
+
+        var supportBtn = new Button
+        {
+            Content = L10n.Get("report_issue")
+        };
+        supportBtn.Click += (_, _) => OpenExternalUrl("https://github.com/mauneven/melos/issues");
+
+        githubActions.Children.Add(githubBtn);
+        githubActions.Children.Add(supportBtn);
+
+        MainContentStack.Children.Add(BuildSettingsCard(
+            "\uE946",
+            $"Melos {versionText}",
+            $"{L10n.Get("about_tagline")}\n{L10n.Get("about_disclaimer")}",
+            githubActions,
+            stacked: compactSettings || _windowWidth < 980));
+
+        // 6. Terms of Service Card
+        var termsBtn = new Button { Content = L10n.Get("view_on_github") };
+        termsBtn.Click += (_, _) => _ = ShowLegalDialogAsync(
+            L10n.Get("terms_of_service"),
+            $"{L10n.Get("about_tagline")}\n\n{L10n.Get("about_disclaimer")}\n\n{L10n.Get("terms_desc")}",
+            "https://github.com/mauneven/melos/blob/main/TERMS.md");
+        MainContentStack.Children.Add(BuildSettingsCard(
+            "\uE8A5",
+            L10n.Get("terms_of_service"),
+            L10n.Get("terms_desc"),
+            termsBtn,
+            compactSettings));
+
+        // 7. Privacy Policy Card
+        var privacyBtn = new Button { Content = L10n.Get("view_on_github") };
+        privacyBtn.Click += (_, _) => _ = ShowLegalDialogAsync(
+            L10n.Get("privacy_policy"),
+            $"{L10n.Get("privacy_desc")}\n\n{L10n.Get("about_disclaimer")}",
+            "https://github.com/mauneven/melos/blob/main/PRIVACY.md");
+        MainContentStack.Children.Add(BuildSettingsCard(
+            "\uE72E",
+            L10n.Get("privacy_policy"),
+            L10n.Get("privacy_desc"),
+            privacyBtn,
+            compactSettings));
+
+        // 8. Open-Source Licenses & Third-Party Notices Card
+        var noticesBtn = new Button { Content = L10n.Get("view_on_github") };
+        noticesBtn.Click += (_, _) => _ = ShowLegalDialogAsync(
+            L10n.Get("open_source_notices"),
+            $"{L10n.Get("open_source_desc")}\n\n• Microsoft Windows App SDK / WinUI 3 (MIT)\n• Microsoft WebView2 Runtime\n• Rust Core: Symphonia (MPL-2.0), CPAL (Apache-2.0), Tokio, Reqwest, Serde (MIT/Apache-2.0)\n• LRCLIB (Synced Lyrics)",
+            "https://github.com/mauneven/melos/blob/main/THIRD_PARTY_NOTICES.md");
+        MainContentStack.Children.Add(BuildSettingsCard(
+            "\uE943",
+            L10n.Get("open_source_notices"),
+            L10n.Get("open_source_desc"),
+            noticesBtn,
+            compactSettings));
+
         PlayPageContentEntrance(transition);
+    }
+
+    private static void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"OpenExternalUrl error ({url}): {ex.Message}");
+        }
+    }
+
+    private async Task ShowLegalDialogAsync(string title, string body, string githubUrl)
+    {
+        if (_dialogOpen || Content?.XamlRoot is null) return;
+        _dialogOpen = true;
+        try
+        {
+            var stack = new StackPanel { Spacing = 10, MaxWidth = 420 };
+            stack.Children.Add(new TextBlock
+            {
+                Text = body,
+                TextWrapping = TextWrapping.Wrap,
+                Style = (Style)Application.Current.Resources["BodyTextBlockStyle"]
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = githubUrl,
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            });
+
+            var dialog = new ContentDialog
+            {
+                Title = title,
+                Content = new ScrollViewer
+                {
+                    Content = stack,
+                    MaxHeight = 320,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+                },
+                PrimaryButtonText = L10n.Get("view_on_github"),
+                CloseButtonText = L10n.Get("close"),
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = Content.XamlRoot
+            };
+
+            var res = await dialog.ShowAsync();
+            if (res == ContentDialogResult.Primary)
+                OpenExternalUrl(githubUrl);
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"ShowLegalDialog error: {ex.Message}");
+        }
+        finally { _dialogOpen = false; }
     }
 
     private Border BuildSettingsCard(string glyph, string title, string description, FrameworkElement control, bool stacked = false)
@@ -3616,7 +3836,7 @@ public sealed partial class MainWindow : Window
         {
             metaPanel.Children.Add(BuildInteractiveMetaLink(
                 track.Album!,
-                () => _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId)));
+                () => _ = GoToAlbumAsync(track)));
         }
         textStack.Children.Add(metaPanel);
 
@@ -4044,11 +4264,11 @@ public sealed partial class MainWindow : Window
             var bodyStyle = (Style)Application.Current.Resources["BodyTextBlockStyle"];
             var secondaryBrush = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
 
-            // Individual clickable Artist links (supports 1, 2, 3+ collaborating artists!)
+            // Individual clickable Artist links (supports 1, 2, 3+ collaborating artists with clean line wrapping)
             var modalArtists = GetArtistLinks(track);
             if (modalArtists.Count > 0)
             {
-                var artistsWrap = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 0 };
+                var artistsWrap = new FlowWrapPanel { CenterLines = false, LineSpacing = 3 };
                 for (int i = 0; i < modalArtists.Count; i++)
                 {
                     if (i > 0)
@@ -4083,7 +4303,7 @@ public sealed partial class MainWindow : Window
                     () =>
                     {
                         dialog.Hide();
-                        _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId);
+                        _ = GoToAlbumAsync(track);
                     },
                     style: bodyStyle);
                 albumLink.TextWrapping = TextWrapping.Wrap;
@@ -4112,7 +4332,11 @@ public sealed partial class MainWindow : Window
                                 track.VideoId, track.Title, track.Artist, track.Album);
                             albId = resolvedId;
                         }
-                        if (string.IsNullOrEmpty(albId)) return;
+                        if (string.IsNullOrEmpty(albId))
+                        {
+                            DispatcherQueue.TryEnqueue(() => loadingAlbumText.Text = "—");
+                            return;
+                        }
 
                         var (col, _) = await CoreBridge.GetCollectionAsync(albId);
                         string albTitle = !string.IsNullOrWhiteSpace(col?.Title) ? col!.Title : L10n.Get("album_label");
@@ -4124,7 +4348,7 @@ public sealed partial class MainWindow : Window
                                 () =>
                                 {
                                     dialog.Hide();
-                                    _ = OpenCollectionAsync(albId, albTitle, highlightVideoId: track.VideoId);
+                                    _ = OpenCollectionAsync(albId, albTitle);
                                 },
                                 style: bodyStyle);
                             link.TextWrapping = TextWrapping.Wrap;
@@ -4132,7 +4356,10 @@ public sealed partial class MainWindow : Window
                             albumValueHost.Children.Add(link);
                         });
                     }
-                    catch { }
+                    catch
+                    {
+                        DispatcherQueue.TryEnqueue(() => loadingAlbumText.Text = "—");
+                    }
                 });
             }
             detailsStack.Children.Add(BuildInfoRowWithContent("\uE93C", L10n.Get("info_album"), albumValueHost));
@@ -4171,6 +4398,70 @@ public sealed partial class MainWindow : Window
                 hGrid.Children.Add(detailsStack);
                 dialog.Content = hGrid;
             }
+
+            // Enable light-dismiss when clicking anywhere outside the dialog card (backdrop smoke layer)
+            var attachedPopups = new List<UIElement>();
+            FrameworkElement? FindVisualChildByName(DependencyObject root, string targetName)
+            {
+                int count = VisualTreeHelper.GetChildrenCount(root);
+                for (int i = 0; i < count; i++)
+                {
+                    var child = VisualTreeHelper.GetChild(root, i);
+                    if (child is FrameworkElement fe && fe.Name == targetName)
+                        return fe;
+                    var nested = FindVisualChildByName(child, targetName);
+                    if (nested is not null)
+                        return nested;
+                }
+                return null;
+            }
+
+            PointerEventHandler outsideClickHandler = (_, pe) =>
+            {
+                try
+                {
+                    var card = FindVisualChildByName(dialog, "BackgroundElement")
+                        ?? (dialog.Content as FrameworkElement);
+                    if (card is null || card.ActualWidth <= 0 || card.ActualHeight <= 0) return;
+
+                    var pt = pe.GetCurrentPoint(card).Position;
+                    bool outside = pt.X < 0 || pt.Y < 0 || pt.X > card.ActualWidth || pt.Y > card.ActualHeight;
+                    if (outside)
+                    {
+                        pe.Handled = true;
+                        dialog.Hide();
+                    }
+                }
+                catch { }
+            };
+
+            dialog.AddHandler(UIElement.PointerPressedEvent, outsideClickHandler, handledEventsToo: true);
+            dialog.Opened += (_, _) =>
+            {
+                try
+                {
+                    foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(Content.XamlRoot))
+                    {
+                        if (popup.Child is UIElement child && !ReferenceEquals(child, dialog) && !attachedPopups.Contains(child))
+                        {
+                            attachedPopups.Add(child);
+                            child.AddHandler(UIElement.PointerPressedEvent, outsideClickHandler, handledEventsToo: true);
+                        }
+                    }
+                }
+                catch { }
+            };
+            dialog.Closed += (_, _) =>
+            {
+                try
+                {
+                    dialog.RemoveHandler(UIElement.PointerPressedEvent, outsideClickHandler);
+                    foreach (var el in attachedPopups)
+                        el.RemoveHandler(UIElement.PointerPressedEvent, outsideClickHandler);
+                    attachedPopups.Clear();
+                }
+                catch { }
+            };
 
             await dialog.ShowAsync();
         }
@@ -4231,7 +4522,7 @@ public sealed partial class MainWindow : Window
             Text = L10n.Get("ctx_go_to_album"),
             Icon = new FontIcon { Glyph = "\uE93C" }
         };
-        goToAlbum.Click += (_, _) => _ = GoToAlbumAsync(track, highlightVideoId: track.VideoId);
+        goToAlbum.Click += (_, _) => _ = GoToAlbumAsync(track);
 
         var ctxArtists = GetArtistLinks(track);
         MenuFlyoutItemBase goToArtistEntry;
@@ -5060,11 +5351,11 @@ public sealed partial class MainWindow : Window
         _ = PlayTrackAsync(targetTrack, resetQueue: false);
     }
 
-    private async Task PlayTrackAsync(TrackDto track, bool resetQueue, double startSecs = 0)
+    private async Task PlayTrackAsync(TrackDto track, bool resetQueue, double startSecs = 0, bool isResume = false)
     {
         try
         {
-            await PlayTrackCoreAsync(track, resetQueue, startSecs);
+            await PlayTrackCoreAsync(track, resetQueue, startSecs, isResume);
         }
         catch (Exception ex)
         {
@@ -5074,7 +5365,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task PlayTrackCoreAsync(TrackDto track, bool resetQueue, double startSecs = 0)
+    private async Task PlayTrackCoreAsync(TrackDto track, bool resetQueue, double startSecs = 0, bool isResume = false)
     {
         if (track is null || string.IsNullOrWhiteSpace(track.VideoId)) return;
 
@@ -5089,15 +5380,16 @@ public sealed partial class MainWindow : Window
         var artist = track.Artist ?? "";
         double clampedStart = Math.Max(0, startSecs);
         _restoredPendingSeekSecs = 0;
-        AudioQualityHelper.LogDiagnostic($"PlayTrack [{track.VideoId}] '{title}' (signedIn={_account.SignedIn}, quality={_settings.AudioQuality}, premium={ShouldUsePremiumMaxAudio()}, start={clampedStart:0.0}s)");
+        AudioQualityHelper.LogDiagnostic($"PlayTrack [{track.VideoId}] '{title}' (signedIn={_account.SignedIn}, quality={_settings.AudioQuality}, premium={ShouldUsePremiumMaxAudio()}, start={clampedStart:0.0}s, resume={isResume})");
 
         _currentTrack = track;
         _currentQualityLabel = string.Empty;
         UpdateRenderedTrackRowsNowPlaying();
-        _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : 1;
+        _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : (_durationSecs > 1 ? _durationSecs : 1);
+        double clampedPos = Math.Clamp(clampedStart, 0, Math.Max(1, _durationSecs));
         SeekSlider.Maximum = Math.Max(1, _durationSecs);
-        SeekSlider.Value = Math.Clamp(clampedStart, 0, Math.Max(1, _durationSecs));
-        CurrentTimeText.Text = FormatTime(clampedStart);
+        SeekSlider.Value = clampedPos;
+        CurrentTimeText.Text = FormatTime(clampedPos);
         TotalTimeText.Text = !string.IsNullOrEmpty(track.DurationText) ? track.DurationText : FormatTime(_durationSecs);
 
         _recentTracks.RemoveAll(t => t.VideoId == track.VideoId);
@@ -5128,87 +5420,96 @@ public sealed partial class MainWindow : Window
         PopulateTrackArtistsPanel(track);
         CompactTitleText.Text = title;
         CompactArtistText.Text = artist;
-        CompactProgressBar.Value = 0;
+        CompactProgressBar.Value = _durationSecs > 0 ? (clampedPos / _durationSecs) * 100.0 : 0;
         LyricsMiniTitle.Text = title;
         LyricsMiniArtist.Text = artist;
 
-        // Animate text immediately and smoothly reveal album cover AFTER pixels decode (zero harsh pop!)
-        PlayMetaTransitionAnimation();
+        Task lyricsTask = Task.CompletedTask;
+        if (!isResume)
+        {
+            // Animate text immediately and smoothly reveal album cover AFTER pixels decode (zero harsh pop!)
+            PlayMetaTransitionAnimation();
 
-        // Instant RAM preload hit for high-res album cover (0 ms decode pop!)
-        var coverUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
-            ? track.HighResThumbnailUrl
-            : track.ThumbnailUrl;
-        BitmapImage? preloadedBmp = (_preloadedVideoId == track.VideoId && _preloadedCoverUrl == coverUrl)
-            ? _preloadedCover
-            : null;
-        LyricsPayloadDto? preloadedLyrics = (_preloadedVideoId == track.VideoId)
-            ? _preloadedLyrics
-            : null;
-        if (_preloadedVideoId == track.VideoId)
-        {
-            _preloadedVideoId = null;
-            _preloadedCover = null;
-            _preloadedCoverUrl = null;
-            _preloadedLyrics = null;
-        }
-
-        if (preloadedBmp is not null)
-        {
-            _coverRevealStoryboard?.Stop();
-            CoverImage.Source = preloadedBmp;
-            CompactCoverImage.Source = preloadedBmp;
-            CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
-            LyricsMiniCover.Source = preloadedBmp;
-            CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
-            PlayCoverRevealAnimation();
-        }
-        else if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
-        {
-            var animTrackId = track.VideoId;
-            bool revealed = false;
-            void TriggerRevealOnce()
+            // Instant RAM preload hit for high-res album cover (0 ms decode pop!)
+            var coverUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
+                ? track.HighResThumbnailUrl
+                : track.ThumbnailUrl;
+            BitmapImage? preloadedBmp = (_preloadedVideoId == track.VideoId && _preloadedCoverUrl == coverUrl)
+                ? _preloadedCover
+                : null;
+            LyricsPayloadDto? preloadedLyrics = (_preloadedVideoId == track.VideoId)
+                ? _preloadedLyrics
+                : null;
+            if (_preloadedVideoId == track.VideoId)
             {
-                if (revealed || _currentTrack?.VideoId != animTrackId) return;
-                revealed = true;
+                _preloadedVideoId = null;
+                _preloadedCover = null;
+                _preloadedCoverUrl = null;
+                _preloadedLyrics = null;
+            }
+
+            if (preloadedBmp is not null)
+            {
+                _coverRevealStoryboard?.Stop();
+                CoverImage.Source = preloadedBmp;
+                CompactCoverImage.Source = preloadedBmp;
+                CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
+                LyricsMiniCover.Source = preloadedBmp;
+                CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
+                PlayCoverRevealAnimation();
+            }
+            else if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
+            {
+                var animTrackId = track.VideoId;
+                bool revealed = false;
+                void TriggerRevealOnce()
+                {
+                    if (revealed || _currentTrack?.VideoId != animTrackId) return;
+                    revealed = true;
+                    PlayCoverRevealAnimation();
+                }
+
+                _coverRevealStoryboard?.Stop();
+                CoverAnimatedHost.Opacity = 0;
+
+                var bmp = new BitmapImage();
+                bmp.ImageOpened += (_, _) => TriggerRevealOnce();
+                bmp.ImageFailed += (_, _) => TriggerRevealOnce();
+                bmp.UriSource = coverUri;
+
+                CoverImage.Source = bmp;
+                CompactCoverImage.Source = bmp;
+                CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
+                LyricsMiniCover.Source = bmp;
+                CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
+
+                // Safety fallback in case a cached image skips ImageOpened
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(350);
+                    DispatcherQueue.TryEnqueue(TriggerRevealOnce);
+                });
+            }
+            else
+            {
+                CoverImage.Source = null;
+                CompactCoverImage.Source = null;
+                CompactCoverPlaceholder.Visibility = Visibility.Visible;
+                LyricsMiniCover.Source = null;
+                CoverPlaceholderIcon.Visibility = Visibility.Visible;
                 PlayCoverRevealAnimation();
             }
 
-            _coverRevealStoryboard?.Stop();
-            CoverAnimatedHost.Opacity = 0;
-
-            var bmp = new BitmapImage();
-            bmp.ImageOpened += (_, _) => TriggerRevealOnce();
-            bmp.ImageFailed += (_, _) => TriggerRevealOnce();
-            bmp.UriSource = coverUri;
-
-            CoverImage.Source = bmp;
-            CompactCoverImage.Source = bmp;
-            CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
-            LyricsMiniCover.Source = bmp;
-            CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
-
-            // Safety fallback in case a cached image skips ImageOpened
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(350);
-                DispatcherQueue.TryEnqueue(TriggerRevealOnce);
-            });
+            lyricsTask = LoadLyricsForTrackAsync(track, playGen, preloadedLyrics);
         }
-        else
+        else if (_syncedLines.Count == 0 && LyricsLinesPanel.Children.Count == 0)
         {
-            CoverImage.Source = null;
-            CompactCoverImage.Source = null;
-            CompactCoverPlaceholder.Visibility = Visibility.Visible;
-            LyricsMiniCover.Source = null;
-            CoverPlaceholderIcon.Visibility = Visibility.Visible;
-            PlayCoverRevealAnimation();
+            lyricsTask = LoadLyricsForTrackAsync(track, playGen);
         }
 
         PlaybackErrorBar.IsOpen = false;
         UpdateSmtcMetadata(track);
 
-        var lyricsTask = LoadLyricsForTrackAsync(track, playGen, preloadedLyrics);
         Task<List<TrackDto>>? upNextTask = resetQueue ? CoreBridge.GetUpNextAsync(track.VideoId) : null;
 
         // Route playback: Signed-in + Maximum quality -> Dedicated off-screen 480x360 PremiumAudioWindow (movie_player 256 kbps)!
@@ -5220,8 +5521,10 @@ public sealed partial class MainWindow : Window
             _premiumEverPlayed = false;
             _premiumEndedHandled = false;
             _premiumActiveVideoId = track.VideoId;
-            _premiumLastPos = 0;
+            _premiumLastPos = clampedPos;
             _premiumLastTick = 0;
+            _premiumResumeTargetSecs = clampedPos > 0.5 ? clampedPos : 0;
+            _premiumResumeStartedAtUtc = DateTime.UtcNow;
             _lastLoggedAfmt = string.Empty;
             _playbackStatus = "loading";
             UpdateTransportUi("loading", "256 kbps", null);
@@ -5643,7 +5946,7 @@ public sealed partial class MainWindow : Window
     {
         if (_playbackStatus == "stopped" && _currentTrack is not null)
         {
-            _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
+            _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs, isResume: true);
             return;
         }
         if (_usePremiumWebAudio && _premiumWindow is not null)
@@ -5659,6 +5962,7 @@ public sealed partial class MainWindow : Window
 
     private void SeekCurrent(double secs)
     {
+        _premiumResumeTargetSecs = 0;
         if (_playbackStatus == "stopped" && _currentTrack is not null)
         {
             _restoredPendingSeekSecs = Math.Max(0, secs);
@@ -5672,6 +5976,7 @@ public sealed partial class MainWindow : Window
             _ = _premiumWindow.SeekAsync(secs);
         }
         else CoreBridge.Seek(secs);
+        UpdateSmtcTimeline(secs, _durationSecs, force: true);
         SavePlaybackSession();
     }
 
@@ -5697,7 +6002,7 @@ public sealed partial class MainWindow : Window
     {
         if (_playbackStatus == "playing") PauseCurrent();
         else if (_playbackStatus == "paused") ResumeCurrent();
-        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs);
+        else if (_currentTrack is not null) _ = PlayTrackAsync(_currentTrack, resetQueue: false, startSecs: _restoredPendingSeekSecs, isResume: true);
     }
 
     private void NextButton_Click(object sender, RoutedEventArgs e) => PlayNextTrack();

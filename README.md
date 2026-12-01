@@ -20,6 +20,14 @@ A fast, lightweight, genuinely native **Windows 11** YouTube Music client built 
   - Real-time synced animated lyrics (`LRCLIB` + YouTube Music fallback).
   - Local Windows DPAPI (`CryptProtectData`) encrypted session storage.
 
+## Legal, Privacy & Microsoft Store
+
+- **Open Source License**: [MIT License](LICENSE)
+- **Privacy Policy**: [PRIVACY.md](PRIVACY.md) *(Zero telemetry, zero developer servers, local DPAPI session encryption)*
+- **Terms of Service**: [TERMS.md](TERMS.md) *(Independent open-source client; not affiliated with Google LLC or YouTube)*
+- **Third-Party Open-Source Notices**: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- **Microsoft Store Publishing Guide**: [STORE_PUBLISHING.md](STORE_PUBLISHING.md)
+
 ## Building from Source
 
 ```powershell
