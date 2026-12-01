@@ -11,6 +11,11 @@ public record AppSettingsDto(
     [property: JsonPropertyName("close_to_tray")] bool CloseToTray = true
 );
 
+public record ArtistRefDto(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("browse_id")] string? BrowseId = null
+);
+
 public record TrackDto(
     [property: JsonPropertyName("video_id")] string VideoId,
     [property: JsonPropertyName("set_video_id")] string? SetVideoId,
@@ -23,9 +28,42 @@ public record TrackDto(
     [property: JsonPropertyName("high_res_thumbnail_url")] string HighResThumbnailUrl,
     [property: JsonPropertyName("is_explicit")] bool IsExplicit,
     [property: JsonPropertyName("browse_id")] string? BrowseId = null,
-    [property: JsonPropertyName("item_kind")] string? ItemKind = null
+    [property: JsonPropertyName("item_kind")] string? ItemKind = null,
+    [property: JsonPropertyName("artist_browse_id")] string? ArtistBrowseId = null,
+    [property: JsonPropertyName("album_browse_id")] string? AlbumBrowseId = null,
+    [property: JsonPropertyName("artists")] List<ArtistRefDto>? Artists = null
 )
 {
+    public bool IsArtist => string.Equals(ItemKind, "artist", StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrEmpty(BrowseId) && BrowseId.StartsWith("UC", StringComparison.OrdinalIgnoreCase));
+    public bool IsAlbum => string.Equals(ItemKind, "album", StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrEmpty(BrowseId) && BrowseId.StartsWith("MPREb", StringComparison.OrdinalIgnoreCase));
+    public bool IsPlaylist => string.Equals(ItemKind, "playlist", StringComparison.OrdinalIgnoreCase)
+        || (!string.IsNullOrEmpty(BrowseId) && !IsArtist && !IsAlbum);
+    public bool IsSong => string.IsNullOrEmpty(BrowseId) && !string.IsNullOrEmpty(VideoId);
+
+    public string KindLabel => IsArtist
+        ? L10n.Get("info_artist")
+        : IsAlbum
+            ? L10n.Get("album_label")
+            : IsPlaylist
+                ? L10n.Get("playlist_label")
+                : L10n.Get("song_label");
+
+    public string SuggestSubtitle
+    {
+        get
+        {
+            var kind = KindLabel;
+            var detail = Artist?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(detail)
+                || string.Equals(detail, kind, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(detail, ItemKind, StringComparison.OrdinalIgnoreCase))
+                return kind;
+            return $"{kind} · {detail}";
+        }
+    }
+
     public string Subtitle => string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} • {Album}";
     public override string ToString() => $"{Title} — {Artist}";
 }
@@ -41,11 +79,15 @@ public record MediaItemDto(
     [property: JsonPropertyName("duration_text")] string DurationText,
     [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
     [property: JsonPropertyName("high_res_thumbnail_url")] string HighResThumbnailUrl,
-    [property: JsonPropertyName("is_explicit")] bool IsExplicit
+    [property: JsonPropertyName("is_explicit")] bool IsExplicit,
+    [property: JsonPropertyName("artist_browse_id")] string? ArtistBrowseId = null,
+    [property: JsonPropertyName("album_browse_id")] string? AlbumBrowseId = null,
+    [property: JsonPropertyName("artists")] List<ArtistRefDto>? Artists = null
 )
 {
     public TrackDto ToTrack() => new(
-        VideoId, null, Title, Artist, null, DurationSecs, DurationText, ThumbnailUrl, HighResThumbnailUrl, IsExplicit);
+        VideoId, null, Title, Artist, null, DurationSecs, DurationText, ThumbnailUrl, HighResThumbnailUrl, IsExplicit,
+        null, null, ArtistBrowseId, AlbumBrowseId, Artists);
 }
 
 public record ShelfDto(
@@ -78,6 +120,16 @@ public record CollectionDetailDto(
     [property: JsonPropertyName("subtitle")] string Subtitle,
     [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
     [property: JsonPropertyName("tracks")] List<TrackDto> Tracks
+);
+
+public record ArtistDetailDto(
+    [property: JsonPropertyName("browse_id")] string BrowseId,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("subscribers")] string Subscribers,
+    [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
+    [property: JsonPropertyName("top_songs")] List<TrackDto> TopSongs,
+    [property: JsonPropertyName("shelves")] List<ShelfDto> Shelves
 );
 
 public record AudioStreamDto(
@@ -152,6 +204,18 @@ public static class CoreBridge
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_get_collection([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_get_artist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string browseId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string fallbackName);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_resolve_album(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string artist,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string albumHint);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_create_playlist(
@@ -238,8 +302,8 @@ public static class CoreBridge
         {
             var json = ConsumeString(ptr);
             var env = JsonSerializer.Deserialize<FfiEnvelope<T>>(json);
-            if (env is null) return (default, "Error interno leyendo respuesta");
-            return env.Ok ? (env.Data, null) : (default, env.Error ?? "Error desconocido");
+            if (env is null) return (default, "Internal error reading response");
+            return env.Ok ? (env.Data, null) : (default, env.Error ?? "Unknown error");
         }
         catch (Exception ex)
         {
@@ -260,7 +324,7 @@ public static class CoreBridge
     public static AppSettingsDto GetSettings()
     {
         var (data, _) = Unwrap<AppSettingsDto>(melos_get_settings());
-        return data ?? new AppSettingsDto("es", "max", 392.0, true);
+        return data ?? new AppSettingsDto("en", "max", 392.0, true);
     }
 
     public static AppSettingsDto SaveSettings(AppSettingsDto settings)
@@ -305,6 +369,17 @@ public static class CoreBridge
 
     public static Task<(CollectionDetailDto? Data, string? Error)> GetCollectionAsync(string browseId) =>
         Task.Run(() => Unwrap<CollectionDetailDto>(melos_get_collection(browseId)));
+
+    public static Task<(ArtistDetailDto? Data, string? Error)> GetArtistAsync(string? browseId, string fallbackName) =>
+        Task.Run(() => Unwrap<ArtistDetailDto>(melos_get_artist(browseId ?? string.Empty, fallbackName ?? string.Empty)));
+
+    public static Task<(string? Data, string? Error)> ResolveAlbumBrowseIdAsync(
+        string videoId, string title, string artist, string? albumHint) =>
+        Task.Run(() => Unwrap<string>(melos_resolve_album(
+            videoId ?? string.Empty,
+            title ?? string.Empty,
+            artist ?? string.Empty,
+            albumHint ?? string.Empty)));
 
     public static Task<(string? Data, string? Error)> CreatePlaylistAsync(string title, string description, string privacy) =>
         Task.Run(() => Unwrap<string>(melos_create_playlist(title, description, privacy)));

@@ -29,7 +29,7 @@ public static class WheelScrollMath
         double elapsedMs,
         int wheelDelta,
         double maxScroll,
-        double pixelsPerNotch = 116.0)
+        double pixelsPerNotch = 210.0)
     {
         if (maxScroll <= 0.5 || wheelDelta == 0)
             return Math.Clamp(currentOffset, 0.0, Math.Max(0.0, maxScroll));

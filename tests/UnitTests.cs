@@ -399,4 +399,64 @@ public class CoreBridgeIntegrationTests
             L10n.Lang = saved;
         }
     }
+
+    [Fact]
+    public void TrackDto_KindLabelsAndSuggestSubtitles_FormatCleanly()
+    {
+        var saved = L10n.Lang;
+        try
+        {
+            L10n.Lang = "en";
+            var song = new TrackDto("vid1", null, "One More Time", "Daft Punk", "Discovery", 320, "5:20", "", "", false, null, "song");
+            var artist = new TrackDto("", null, "Daft Punk", "25M monthly audience", null, 0, "", "", "", false, "UC_kRDKYrUlrbtrSiyu5Tflg", "artist");
+            var artistPlain = new TrackDto("", null, "Daft Punk", "Artist", null, 0, "", "", "", false, "UC_kRDKYrUlrbtrSiyu5Tflg", "artist");
+            var album = new TrackDto("", null, "Discovery", "Daft Punk • 2001", null, 0, "", "", "", false, "MPREb_12345", "album");
+            var playlist = new TrackDto("", null, "Electronic Hits", "YouTube Music", null, 0, "", "", "", false, "VLPL12345", "playlist");
+
+            Assert.True(song.IsSong);
+            Assert.Equal("Song", song.KindLabel);
+            Assert.Equal("Song · Daft Punk", song.SuggestSubtitle);
+
+            Assert.True(artist.IsArtist);
+            Assert.False(artist.IsSong);
+            Assert.Equal("Artist", artist.KindLabel);
+            Assert.Equal("Artist · 25M monthly audience", artist.SuggestSubtitle);
+            Assert.Equal("Artist", artistPlain.SuggestSubtitle);
+
+            Assert.True(album.IsAlbum);
+            Assert.Equal("Album", album.KindLabel);
+            Assert.Equal("Album · Daft Punk • 2001", album.SuggestSubtitle);
+
+            Assert.True(playlist.IsPlaylist);
+            Assert.Equal("Playlist", playlist.KindLabel);
+            Assert.Equal("Playlist · YouTube Music", playlist.SuggestSubtitle);
+
+            L10n.Lang = "es";
+            Assert.Equal("Canción · Daft Punk", song.SuggestSubtitle);
+            Assert.Equal("Artista · 25M monthly audience", artist.SuggestSubtitle);
+            Assert.Equal("Álbum · Daft Punk • 2001", album.SuggestSubtitle);
+        }
+        finally
+        {
+            L10n.Lang = saved;
+        }
+    }
+
+    [Fact]
+    public async Task LiveSearch_AllAndArtists_ReturnsArtistsAndSongs()
+    {
+        CoreBridge.Init();
+        var (allResults, allErr) = await CoreBridge.SearchAsync("Daft Punk", "all");
+        Assert.Null(allErr);
+        Assert.NotNull(allResults);
+        Assert.NotEmpty(allResults!);
+        Assert.Contains(allResults!, r => r.IsArtist && !string.IsNullOrEmpty(r.BrowseId));
+        Assert.Contains(allResults!, r => r.IsSong && !string.IsNullOrEmpty(r.VideoId));
+
+        var (artistResults, artErr) = await CoreBridge.SearchAsync("Bad Bunny", "artists");
+        Assert.Null(artErr);
+        Assert.NotNull(artistResults);
+        Assert.NotEmpty(artistResults!);
+        Assert.All(artistResults!, r => Assert.True(r.IsArtist));
+    }
 }

@@ -1,10 +1,14 @@
 using Microsoft.UI.Xaml;
+using System.Threading;
 
 namespace Melos;
 
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = @"Local\Melos_Windows_SingleInstance_Mutex";
+
     private Window? _window;
+    private Mutex? _instanceMutex;
 
     public App()
     {
@@ -32,6 +36,28 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        AppIdentity.RegisterProcessIdentity();
+
+        bool createdNew;
+        try
+        {
+            _instanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out createdNew);
+        }
+        catch
+        {
+            createdNew = true;
+        }
+
+        if (!createdNew)
+        {
+            // Another Melos instance is already running (possibly hidden in the system tray) -> restore it!
+            SystemTrayIcon.NotifyExistingInstance();
+            try { _instanceMutex?.Dispose(); } catch { }
+            _instanceMutex = null;
+            Environment.Exit(0);
+            return;
+        }
+
         _window = new MainWindow();
         _window.Activate();
     }

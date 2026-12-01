@@ -182,24 +182,40 @@ pub async fn search(
 
             let allow_browsable = matches!(
                 filter,
-                SearchFilter::All | SearchFilter::Albums | SearchFilter::Playlists
+                SearchFilter::All | SearchFilter::Artists | SearchFilter::Albums | SearchFilter::Playlists
             );
-            let prefer_browsable = matches!(filter, SearchFilter::Albums | SearchFilter::Playlists);
+            let prefer_browsable = matches!(
+                filter,
+                SearchFilter::Artists | SearchFilter::Albums | SearchFilter::Playlists
+            );
+
+            let matches_filter = |track: &Track| -> bool {
+                let kind = track.item_kind.as_deref().unwrap_or(if track.browse_id.is_some() { "" } else { "song" });
+                match filter {
+                    SearchFilter::All => true,
+                    SearchFilter::Songs => !track.video_id.is_empty() && track.browse_id.is_none(),
+                    SearchFilter::Artists => kind == "artist",
+                    SearchFilter::Albums => kind == "album",
+                    SearchFilter::Playlists => kind == "playlist",
+                }
+            };
 
             let parse_search_row = |r: &Value| -> Option<Track> {
-                if prefer_browsable {
+                let parsed = if prefer_browsable {
                     parse_browsable_search_item(r).or_else(|| parse_responsive_item(r))
                 } else if allow_browsable {
                     parse_browsable_search_item(r).or_else(|| parse_responsive_item(r))
                 } else {
                     parse_responsive_item(r)
-                }
+                };
+                parsed.filter(|t| matches_filter(t))
             };
 
             for section in sections {
                 if let Some(card) = section.get("musicCardShelfRenderer") {
-                    if let Some(track) = parse_card_shelf(card) {
-                        if seen_ids.insert(track.video_id.clone()) {
+                    if let Some(track) = parse_card_shelf(card).filter(|t| matches_filter(t)) {
+                        let key = track.browse_id.clone().unwrap_or_else(|| track.video_id.clone());
+                        if !key.is_empty() && seen_ids.insert(key) {
                             tracks.push(track);
                         }
                     }
@@ -2059,7 +2075,146 @@ fn parse_two_row_media_item(item: &Value) -> Option<MediaItem> {
     None
 }
 
+fn is_generic_kind_token(token: &str) -> bool {
+    let lower = token.trim().to_lowercase();
+    matches!(
+        lower.as_str(),
+        "song"
+            | "canción"
+            | "música"
+            | "video"
+            | "vídeo"
+            | "single"
+            | "sencillo"
+            | "ep"
+            | "album"
+            | "álbum"
+            | "artist"
+            | "artista"
+            | "playlist"
+            | "chanson"
+            | "artiste"
+            | "titel"
+            | "künstler"
+            | "brano"
+            | "曲"
+            | "アーティスト"
+            | "アルバム"
+            | "プレイリスト"
+            | "노래"
+            | "아티스트"
+            | "앨범"
+            | "재생목록"
+            | "песня"
+            | "исполнитель"
+            | "альбом"
+            | "плейлист"
+            | "أغنية"
+            | "فنان"
+            | "ألبوم"
+            | "قائمة تشغيل"
+            | "गाना"
+            | "कलाकार"
+            | "एल्बम"
+            | "प्लेलिस्ट"
+            | "şarkı"
+            | "sanatçı"
+            | "albüm"
+            | "çalma listesi"
+            | "utwór"
+            | "wykonawca"
+            | "playlista"
+            | "nummer"
+            | "artiest"
+            | "afspeellijst"
+            | "lagu"
+            | "artis"
+            | "bài hát"
+            | "nghệ sĩ"
+            | "danh sách phát"
+            | "เพลง"
+            | "ศิลปิน"
+            | "อัลบั้ม"
+            | "เพลย์ลิสต์"
+            | "пісня"
+            | "виконавець"
+            | "список відтворення"
+            | "歌曲"
+            | "艺人"
+            | "藝人"
+            | "专辑"
+            | "專輯"
+            | "播放列表"
+            | "播放清單"
+    )
+}
+
+fn clean_browsable_subtitle_parts(parts: &[String]) -> String {
+    let filtered: Vec<&str> = parts
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !is_generic_kind_token(s))
+        .collect();
+    filtered.join(" • ")
+}
+
 fn parse_card_shelf(card: &Value) -> Option<Track> {
+    let title = runs_text(card.get("title"))?;
+    let subtitle_parts = runs_parts(card.get("subtitle"));
+    let (thumbnail_url, high_res_thumbnail_url) =
+        extract_thumbnails(card.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
+    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(card);
+    let artists = extract_artists_from_item(card);
+
+    // 1. Check direct browseEndpoint on card title / onTap (Top Result Artist, Album, or Playlist!)
+    let browse_ep = card
+        .pointer("/title/runs/0/navigationEndpoint/browseEndpoint")
+        .or_else(|| card.pointer("/onTap/browseEndpoint"));
+    if let Some(be) = browse_ep {
+        if let Some(browse_id) = be.get("browseId").and_then(|v| v.as_str()) {
+            let page_type = be
+                .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let kind = if page_type.contains("ARTIST") || browse_id.starts_with("UC") {
+                Some("artist")
+            } else if page_type.contains("ALBUM") || browse_id.starts_with("MPREb") {
+                Some("album")
+            } else if page_type.contains("PLAYLIST") || browse_id.starts_with("VL") || browse_id.starts_with("PL") {
+                Some("playlist")
+            } else {
+                None
+            };
+
+            if let Some(kind) = kind {
+                let bid = browse_id.to_string();
+                let artist = clean_browsable_subtitle_parts(&subtitle_parts);
+                return Some(Track {
+                    video_id: String::new(),
+                    set_video_id: None,
+                    browse_id: Some(bid.clone()),
+                    item_kind: Some(kind.to_string()),
+                    artist_browse_id: if kind == "artist" {
+                        Some(bid.clone())
+                    } else {
+                        artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone()))
+                    },
+                    album_browse_id: if kind == "album" { Some(bid) } else { album_browse_id },
+                    artists,
+                    title,
+                    artist,
+                    album: None,
+                    duration_secs: 0.0,
+                    duration_text: String::new(),
+                    thumbnail_url,
+                    high_res_thumbnail_url,
+                    is_explicit: has_explicit_badge(card),
+                });
+            }
+        }
+    }
+
+    // 2. Otherwise check playable song/video watchEndpoint
     let video_id = card
         .pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
         .or_else(|| card.pointer("/onTap/watchEndpoint/videoId"))
@@ -2067,20 +2222,14 @@ fn parse_card_shelf(card: &Value) -> Option<Track> {
         .and_then(|v| v.as_str())?
         .to_string();
 
-    let title = runs_text(card.get("title"))?;
-    let subtitle_parts = runs_parts(card.get("subtitle"));
     let (artist, album, duration_text) = split_metadata_parts(&subtitle_parts);
     let duration_secs = parse_duration_text(&duration_text);
-    let (thumbnail_url, high_res_thumbnail_url) =
-        extract_thumbnails(card.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
-    let (artist_browse_id, album_browse_id) = extract_artist_and_album_browse_ids(card);
-    let artists = extract_artists_from_item(card);
 
     Some(Track {
         video_id,
         set_video_id: None,
         browse_id: None,
-        item_kind: None,
+        item_kind: Some("song".to_string()),
         artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
         album_browse_id,
         artists,
@@ -2104,7 +2253,9 @@ fn parse_browsable_search_item(item: &Value) -> Option<Track> {
         .pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let kind = if page_type.contains("ALBUM") || browse_id.starts_with("MPREb") {
+    let kind = if page_type.contains("ARTIST") || browse_id.starts_with("UC") {
+        "artist"
+    } else if page_type.contains("ALBUM") || browse_id.starts_with("MPREb") {
         "album"
     } else if page_type.contains("PLAYLIST") || browse_id.starts_with("VL") || browse_id.starts_with("PL") {
         "playlist"
@@ -2124,11 +2275,7 @@ fn parse_browsable_search_item(item: &Value) -> Option<Track> {
             meta_parts.extend(runs_parts(Some(txt)));
         }
     }
-    let artist = if meta_parts.is_empty() {
-        kind.to_string()
-    } else {
-        meta_parts.join(" • ")
-    };
+    let artist = clean_browsable_subtitle_parts(&meta_parts);
     let (thumbnail_url, high_res_thumbnail_url) =
         extract_thumbnails(item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
 
@@ -2140,7 +2287,11 @@ fn parse_browsable_search_item(item: &Value) -> Option<Track> {
         set_video_id: None,
         browse_id: Some(browse_id.clone()),
         item_kind: Some(kind.to_string()),
-        artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
+        artist_browse_id: if kind == "artist" {
+            Some(browse_id.clone())
+        } else {
+            artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone()))
+        },
         album_browse_id: if kind == "album" { Some(browse_id) } else { album_browse_id },
         artists,
         title,
@@ -2204,7 +2355,7 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         video_id,
         set_video_id,
         browse_id: None,
-        item_kind: None,
+        item_kind: Some("song".to_string()),
         artist_browse_id: artist_browse_id.or_else(|| artists.first().and_then(|a| a.browse_id.clone())),
         album_browse_id,
         artists,

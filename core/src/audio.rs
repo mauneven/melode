@@ -163,7 +163,7 @@ impl AudioEngine {
         let target_rate = self.output_sample_rate;
 
         rt.spawn(async move {
-            let mut last_err = "No se pudo reproducir el audio".to_string();
+            let mut last_err = "Failed to play audio".to_string();
 
             for cand in candidates {
                 if generation.load(Ordering::SeqCst) != gen {
@@ -174,7 +174,7 @@ impl AudioEngine {
                 let bytes = match downloaded {
                     Ok(b) if b.len() > 8192 => b,
                     Ok(_) => {
-                        last_err = "Stream vacío".into();
+                        last_err = "Empty audio stream".into();
                         continue;
                     }
                     Err(e) => {
@@ -228,7 +228,7 @@ impl AudioEngine {
                         }
                     }
                     Err(e) => {
-                        last_err = format!("Error decodificando: {e}");
+                        last_err = format!("Decoding error: {e}");
                     }
                 }
             }
@@ -386,7 +386,7 @@ impl AudioEngine {
                         is_playing.store(false, Ordering::SeqCst);
                         if let Ok(mut m) = meta.lock() {
                             m.status = "error".into();
-                            m.error = Some(format!("Error decodificando precarga: {e}"));
+                            m.error = Some(format!("Preload decoding error: {e}"));
                         }
                     }
                 }
@@ -545,14 +545,14 @@ async fn download_candidate(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("Error descargando audio: {e}"))?;
+        .map_err(|e| format!("Audio download error: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("Error leyendo stream: {e}"))?;
+        .map_err(|e| format!("Stream read error: {e}"))?;
     Ok(bytes.to_vec())
 }
 
@@ -637,11 +637,11 @@ fn decode_mp4_audio_track(
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .map_err(|e| format!("No se pudo leer el audio: {e}"))?;
+        .map_err(|e| format!("Failed to read audio: {e}"))?;
 
     let mut format = probed.format;
     let track =
-        find_audio_track(format.tracks()).ok_or("No se encontró pista de audio AAC en el stream")?;
+        find_audio_track(format.tracks()).ok_or("No AAC audio track found in stream")?;
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
 
@@ -654,7 +654,7 @@ fn decode_mp4_audio_track(
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("Error creando decodificador AAC: {e}"))?;
+        .map_err(|e| format!("Failed to create AAC decoder: {e}"))?;
 
     let mut started_playback = false;
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
@@ -795,10 +795,10 @@ fn init_cpal_stream(
     let host = cpal::default_host();
     let device = host
         .default_output_device()
-        .ok_or("No se encontró un dispositivo de salida de audio")?;
+        .ok_or("No audio output device found")?;
     let default_cfg = device
         .default_output_config()
-        .map_err(|e| format!("Error obteniendo configuración de audio: {e}"))?;
+        .map_err(|e| format!("Failed to get audio output config: {e}"))?;
 
     let sample_rate = default_cfg.sample_rate().0;
     let out_channels = default_cfg.channels() as usize;
@@ -826,7 +826,7 @@ fn init_cpal_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error stream F32: {e}"))?,
+            .map_err(|e| format!("F32 stream error: {e}"))?,
         SampleFormat::I16 => device
             .build_output_stream(
                 &config,
@@ -847,7 +847,7 @@ fn init_cpal_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error stream I16: {e}"))?,
+            .map_err(|e| format!("I16 stream error: {e}"))?,
         SampleFormat::U16 => device
             .build_output_stream(
                 &config,
@@ -868,13 +868,13 @@ fn init_cpal_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error stream U16: {e}"))?,
+            .map_err(|e| format!("U16 stream error: {e}"))?,
         other => return Err(format!("Formato de audio no soportado: {other:?}")),
     };
 
     stream
         .play()
-        .map_err(|e| format!("Error iniciando salida de audio: {e}"))?;
+        .map_err(|e| format!("Failed to start audio output: {e}"))?;
 
     Ok((stream, sample_rate))
 }

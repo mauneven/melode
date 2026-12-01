@@ -20,14 +20,14 @@ pub fn load_saved_session() -> Option<AccountSession> {
 }
 
 pub fn save_session(session: &AccountSession) -> Result<(), String> {
-    let path = session_file_path().ok_or("No se pudo obtener la carpeta local de datos")?;
+    let path = session_file_path().ok_or("Could not resolve local data directory")?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Error creando directorio: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {e}"))?;
     }
     let json =
-        serde_json::to_vec(session).map_err(|e| format!("Error serializando sesión: {e}"))?;
+        serde_json::to_vec(session).map_err(|e| format!("Failed to serialize session: {e}"))?;
     let encrypted = dpapi_encrypt(&json)?;
-    fs::write(path, encrypted).map_err(|e| format!("Error guardando sesión: {e}"))?;
+    fs::write(path, encrypted).map_err(|e| format!("Failed to save session: {e}"))?;
     Ok(())
 }
 
@@ -53,12 +53,12 @@ pub fn compute_sapisidhash(sapisid: &str) -> String {
 pub fn parse_cookie_header(cookie_str: &str) -> Result<(String, String), String> {
     let trimmed = cookie_str.trim();
     if trimmed.is_empty() {
-        return Err("Cookies vacías".into());
+        return Err("Empty cookies".into());
     }
     let sapisid = extract_cookie_value(trimmed, "__Secure-3PAPISID")
         .or_else(|| extract_cookie_value(trimmed, "SAPISID"))
         .or_else(|| extract_cookie_value(trimmed, "__Secure-1PAPISID"))
-        .ok_or("No se encontró la cookie de sesión de Google (SAPISID)")?;
+        .ok_or("Google session cookie (SAPISID) was not found")?;
 
     Ok((trimmed.to_string(), sapisid))
 }

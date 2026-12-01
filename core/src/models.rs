@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum SearchFilter {
     Songs,
     All,
+    Artists,
     Albums,
     Playlists,
 }
@@ -12,6 +13,7 @@ impl SearchFilter {
     pub fn from_str(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "all" | "todo" => SearchFilter::All,
+            "artists" | "artistas" => SearchFilter::Artists,
             "albums" | "albumes" => SearchFilter::Albums,
             "playlists" => SearchFilter::Playlists,
             _ => SearchFilter::Songs,
@@ -22,6 +24,7 @@ impl SearchFilter {
         match self {
             SearchFilter::Songs => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
             SearchFilter::All => None,
+            SearchFilter::Artists => Some("EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"),
             SearchFilter::Albums => Some("EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"),
             SearchFilter::Playlists => Some("EgeKAQQoAEABagoQCRADEAoQBRAE"),
         }
@@ -36,20 +39,34 @@ pub struct AppSettings {
     pub audio_quality: String,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f64,
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
 }
 
 fn default_sidebar_width() -> f64 {
     392.0
 }
 
+fn default_close_to_tray() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            language: "es".into(),
+            language: "en".into(),
             audio_quality: "max".into(),
             sidebar_width: default_sidebar_width(),
+            close_to_tray: default_close_to_tray(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ArtistRef {
+    pub name: String,
+    #[serde(default)]
+    pub browse_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -61,6 +78,12 @@ pub struct Track {
     pub browse_id: Option<String>,
     #[serde(default)]
     pub item_kind: Option<String>,
+    #[serde(default)]
+    pub artist_browse_id: Option<String>,
+    #[serde(default)]
+    pub album_browse_id: Option<String>,
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
@@ -78,6 +101,12 @@ pub struct MediaItem {
     pub kind: String,
     pub video_id: String,
     pub browse_id: String,
+    #[serde(default)]
+    pub artist_browse_id: Option<String>,
+    #[serde(default)]
+    pub album_browse_id: Option<String>,
+    #[serde(default)]
+    pub artists: Vec<ArtistRef>,
     pub title: String,
     pub subtitle: String,
     pub artist: String,
@@ -98,6 +127,9 @@ impl MediaItem {
             kind: "track".into(),
             video_id: t.video_id,
             browse_id: String::new(),
+            artist_browse_id: t.artist_browse_id,
+            album_browse_id: t.album_browse_id,
+            artists: t.artists,
             title: t.title,
             subtitle,
             artist: t.artist,
@@ -145,6 +177,17 @@ pub struct CollectionDetail {
     pub subtitle: String,
     pub thumbnail_url: String,
     pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtistDetail {
+    pub browse_id: String,
+    pub name: String,
+    pub description: String,
+    pub subscribers: String,
+    pub thumbnail_url: String,
+    pub top_songs: Vec<Track>,
+    pub shelves: Vec<Shelf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

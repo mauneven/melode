@@ -3,30 +3,39 @@
     x:Class="Melos.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:Melos"
     Title="Melos">
 
     <Grid x:Name="RootGrid" SizeChanged="RootGrid_SizeChanged">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="SidebarColumn" Width="392" />
             <ColumnDefinition x:Name="SplitterColumn" Width="8" />
             <ColumnDefinition x:Name="MainColumn" Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- ==================== LEFT SIDEBAR BAR (Resizable Windows 11 Rail) ==================== -->
-        <Grid x:Name="LeftSidebarGrid" Grid.Column="0" Canvas.ZIndex="10" Background="Transparent" Padding="14,0,8,12">
+        <!-- ==================== UNIFIED FULL-WINDOW TOP TITLE BAR (100% Centered Search) ==================== -->
+        <Grid x:Name="TopTitleBarGrid"
+              Grid.Row="0"
+              Grid.ColumnSpan="3"
+              Canvas.ZIndex="20"
+              Padding="12,0,12,0"
+              ColumnSpacing="8">
             <Grid.RowDefinitions>
-                <RowDefinition Height="52" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
+                <RowDefinition x:Name="TopTitleBarRow0" Height="52" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
-            <!-- Top-Left: Compact Back Button + Drag Region + Player | Lyrics | Queue -->
-            <Grid x:Name="SidebarTopBarGrid" Grid.Row="0" VerticalAlignment="Stretch">
+            <!-- Left Drag Region + Compact Back Button + Compact Brand -->
+            <Grid Grid.Row="0" Grid.Column="0" VerticalAlignment="Stretch">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -38,40 +47,168 @@
                         VerticalAlignment="Center"
                         Width="34" Height="34"
                         Padding="0"
+                        Margin="0,0,8,0"
                         CornerRadius="17"
                         Click="CompactClosePlayerButton_Click">
                     <FontIcon Glyph="&#xE72B;" FontSize="14" />
                 </Button>
-                <Grid x:Name="SidebarTitleBarDragRegion"
+                <Grid x:Name="TitleBarDragRegion"
                       Grid.Column="1"
-                      Margin="8,0,136,0"
-                      Background="Transparent" />
+                      MinWidth="48"
+                      Background="Transparent">
+                    <TextBlock x:Name="CompactTitleBarBrandText"
+                               Text="Melos"
+                               Visibility="Collapsed"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               FontWeight="SemiBold"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               VerticalAlignment="Center"
+                               Margin="4,0,0,0"
+                               IsHitTestVisible="False" />
+                </Grid>
             </Grid>
 
-            <SelectorBar x:Name="PlayerModeBar"
-                         Grid.Row="0"
-                         HorizontalAlignment="Center"
-                         VerticalAlignment="Center"
-                         SelectionChanged="PlayerModeBar_SelectionChanged">
-                <SelectorBarItem x:Name="ModeCoverItem" Text="Reproductor" IsSelected="True">
-                    <SelectorBarItem.Icon>
-                        <FontIcon Glyph="&#xE93C;" />
-                    </SelectorBarItem.Icon>
-                </SelectorBarItem>
-                <SelectorBarItem x:Name="ModeLyricsItem" Text="Letras">
-                    <SelectorBarItem.Icon>
-                        <FontIcon Glyph="&#xE8D2;" />
-                    </SelectorBarItem.Icon>
-                </SelectorBarItem>
-                <SelectorBarItem x:Name="ModeQueueItem" Text="Cola">
-                    <SelectorBarItem.Icon>
-                        <FontIcon Glyph="&#xE90B;" />
-                    </SelectorBarItem.Icon>
-                </SelectorBarItem>
-            </SelectorBar>
+            <!-- Dead-Center Native Windows 11 SearchBox (Microsoft Store Style) -->
+            <AutoSuggestBox x:Name="SearchBox"
+                            Grid.Row="0"
+                            Grid.Column="1"
+                            Width="440"
+                            Height="36"
+                            MaxSuggestionListHeight="496"
+                            CornerRadius="8"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            PlaceholderText="Search songs, artists, albums..."
+                            QueryIcon="Find"
+                            Loaded="SearchBox_Loaded"
+                            TextChanged="SearchBox_TextChanged"
+                            SuggestionChosen="SearchBox_SuggestionChosen"
+                            QuerySubmitted="SearchBox_QuerySubmitted">
+                <AutoSuggestBox.Resources>
+                    <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
+                    <CornerRadius x:Key="OverlayCornerRadius">12</CornerRadius>
+                    <AcrylicBrush x:Key="AutoSuggestBoxSuggestionsListBackground"
+                                  TintColor="#18181E"
+                                  TintOpacity="0.34"
+                                  TintLuminosityOpacity="0.54"
+                                  FallbackColor="#E018181E" />
+                </AutoSuggestBox.Resources>
+                <AutoSuggestBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Padding="8,8"
+                              CornerRadius="8"
+                              ColumnSpacing="14"
+                              HorizontalAlignment="Stretch"
+                              Background="Transparent"
+                              AllowFocusOnInteraction="False"
+                              Tag="{Binding}"
+                              RightTapped="SuggestItem_RightTapped">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="48" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="48" Height="48"
+                                  CornerRadius="{Binding ThumbnailCornerRadius}"
+                                  Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                  PointerEntered="SuggestCover_PointerEntered"
+                                  PointerExited="SuggestCover_PointerExited"
+                                  Tapped="SuggestCover_Tapped"
+                                  Tag="{Binding}">
+                                <Image Source="{Binding ThumbnailUrl}" Stretch="UniformToFill" />
+                                <Grid x:Name="SuggestPlayOverlay"
+                                      Visibility="{Binding PlayOverlayVisibility}"
+                                      Opacity="0"
+                                      Background="#1A000000">
+                                    <Border Width="28" Height="28"
+                                            CornerRadius="14"
+                                            Background="#99000000"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE768;"
+                                                  FontSize="12"
+                                                  Foreground="White"
+                                                  Margin="1,0,0,0"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                    </Border>
+                                </Grid>
+                            </Grid>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="{Binding Title}"
+                                           FontSize="14.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                           MaxLines="1"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding KindSubtitle}"
+                                           FontSize="12.5"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           MaxLines="1"
+                                           TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <TextBlock Grid.Column="2"
+                                       Text="{Binding DurationText}"
+                                       FontSize="12"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </AutoSuggestBox.ItemTemplate>
+            </AutoSuggestBox>
+
+            <!-- Right Cluster: Account + Settings (next to Windows 11 Caption Buttons) -->
+            <StackPanel x:Name="TopRightActionsPanel"
+                        Grid.Row="0"
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        Margin="0,0,136,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center">
+                <Button x:Name="AccountButton"
+                        VerticalAlignment="Center"
+                        Padding="6,4,12,4"
+                        CornerRadius="8"
+                        Click="AccountButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <PersonPicture x:Name="AccountAvatar"
+                                       Width="24"
+                                       Height="24" />
+                        <TextBlock x:Name="AccountLabel"
+                                   Text="Sign in"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="SettingsNavButton"
+                        VerticalAlignment="Center"
+                        Width="34" Height="34"
+                        Padding="0"
+                        CornerRadius="8"
+                        Click="SettingsNavButton_Click">
+                    <FontIcon Glyph="&#xE713;" FontSize="15" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- ==================== LEFT SIDEBAR BAR (Resizable Windows 11 Rail) ==================== -->
+        <Grid x:Name="LeftSidebarGrid" Grid.Row="1" Grid.Column="0" Canvas.ZIndex="10" Background="Transparent" Padding="14,0,8,14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
 
             <!-- STAGE 1: Centered Album Cover & Metadata (scales smoothly with sidebar width!) -->
-            <Grid x:Name="CoverStage" Grid.Row="2" Visibility="Visible">
+            <Grid x:Name="CoverStage" Grid.Row="0" Visibility="Visible">
+                <Grid.RenderTransform>
+                    <CompositeTransform x:Name="CoverStageTransform" />
+                </Grid.RenderTransform>
                 <StackPanel VerticalAlignment="Center"
                             HorizontalAlignment="Stretch"
                             Spacing="16"
@@ -91,7 +228,10 @@
                                 CornerRadius="10"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1">
+                                BorderThickness="1"
+                                Tapped="CoverBorder_Tapped"
+                                PointerEntered="CoverBorder_PointerEntered"
+                                PointerExited="CoverBorder_PointerExited">
                             <Grid>
                                 <FontIcon x:Name="CoverPlaceholderIcon"
                                           Glyph="&#xEC4F;"
@@ -106,45 +246,39 @@
 
                     <StackPanel x:Name="TrackMetaAnimatedHost"
                                 Spacing="4"
-                                HorizontalAlignment="Stretch">
+                                MaxWidth="296"
+                                HorizontalAlignment="Center">
                         <StackPanel.RenderTransform>
                             <CompositeTransform x:Name="TrackMetaTransform" />
                         </StackPanel.RenderTransform>
                         <TextBlock x:Name="TrackTitleText"
-                                   Text="Sin reproducción"
+                                   Text="Nothing playing"
                                    Style="{StaticResource SubtitleTextBlockStyle}"
                                    TextAlignment="Center"
                                    HorizontalAlignment="Center"
                                    MaxLines="2"
                                    TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="TrackArtistText"
-                                   Text="Elige una canción para escuchar"
-                                   Style="{StaticResource BodyTextBlockStyle}"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   TextAlignment="Center"
-                                   HorizontalAlignment="Center"
-                                   MaxLines="1"
-                                   TextTrimming="CharacterEllipsis" />
-                        <Border x:Name="QualityPill"
-                                Visibility="Collapsed"
-                                HorizontalAlignment="Center"
-                                Margin="0,6,0,0"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="10"
-                                Padding="10,2">
-                            <TextBlock x:Name="QualityPillText"
-                                       Text="AAC 128 kbps"
-                                       Style="{StaticResource CaptionTextBlockStyle}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </Border>
+                        <local:FlowWrapPanel x:Name="TrackArtistsPanel"
+                                             CenterLines="True"
+                                             HorizontalAlignment="Center">
+                            <TextBlock x:Name="TrackArtistText"
+                                       Text="Pick a song to start listening"
+                                       Style="{StaticResource BodyTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextAlignment="Center"
+                                       HorizontalAlignment="Center"
+                                       MaxLines="1"
+                                       TextTrimming="CharacterEllipsis" />
+                        </local:FlowWrapPanel>
                     </StackPanel>
                 </StackPanel>
             </Grid>
 
             <!-- STAGE 2: Huge Cinematic Smooth Animated Synced Lyrics -->
-            <Grid x:Name="LyricsStage" Grid.Row="2" Background="Transparent" Visibility="Collapsed" RowSpacing="10" Padding="4,4">
+            <Grid x:Name="LyricsStage" Grid.Row="0" Background="Transparent" Visibility="Collapsed" RowSpacing="10" Padding="4,4">
+                <Grid.RenderTransform>
+                    <CompositeTransform x:Name="LyricsStageTransform" />
+                </Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -167,7 +301,7 @@
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                             <TextBlock x:Name="LyricsMiniTitle"
-                                       Text="Letras"
+                                       Text="Lyrics"
                                        Style="{StaticResource BodyStrongTextBlockStyle}"
                                        MaxLines="1"
                                        TextTrimming="CharacterEllipsis" />
@@ -189,7 +323,7 @@
                                   HorizontalAlignment="Center"
                                   VerticalAlignment="Center" />
                     <TextBlock x:Name="LyricsEmptyText"
-                               Text="Reproduce una canción para ver letras sincronizadas."
+                               Text="Play a song to view synced lyrics."
                                Style="{StaticResource BodyTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                TextWrapping="Wrap"
@@ -212,13 +346,16 @@
             </Grid>
 
             <!-- STAGE 3: Up Next Queue (Modern ScrollView + Zero-Overlap Opaque Cards + Drag-and-Drop Reorder!) -->
-            <Grid x:Name="QueueStage" Grid.Row="2" Background="Transparent" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
+            <Grid x:Name="QueueStage" Grid.Row="0" Background="Transparent" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
+                <Grid.RenderTransform>
+                    <CompositeTransform x:Name="QueueStageTransform" />
+                </Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <TextBlock x:Name="QueueHeaderText"
-                           Text="A continuación"
+                           Text="Up next"
                            Style="{StaticResource BodyStrongTextBlockStyle}"
                            Margin="6,0" />
                 <ScrollView x:Name="QueueScrollView"
@@ -234,16 +371,28 @@
                 </ScrollView>
             </Grid>
 
+            <!-- Player | Lyrics (auto-hidden when unavailable) | Queue directly below album cover & metadata -->
+            <local:FluentTabBar x:Name="PlayerModeBar"
+                                Grid.Row="1"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="0,4,0,10" />
+
             <!-- Error InfoBar (only visible on actual error) -->
             <InfoBar x:Name="PlaybackErrorBar"
-                     Grid.Row="3"
+                     Grid.Row="2"
                      IsOpen="False"
                      Severity="Error"
                      IsClosable="True"
                      Margin="0,0,0,6" />
 
-            <!-- Seek Slider & Timestamps -->
-            <StackPanel Grid.Row="4" Spacing="0" Margin="6,0,6,8">
+            <!-- Seek Slider & Timestamps (constrained cleanly to cover art width!) -->
+            <StackPanel x:Name="SeekBarHost"
+                        Grid.Row="3"
+                        Width="280"
+                        HorizontalAlignment="Center"
+                        Spacing="0"
+                        Margin="0,0,0,8">
                 <Slider x:Name="SeekSlider"
                         Minimum="0"
                         Maximum="100"
@@ -264,7 +413,7 @@
             </StackPanel>
 
             <!-- Centered Native Transport Controls -->
-            <StackPanel Grid.Row="5"
+            <StackPanel Grid.Row="4"
                         Orientation="Horizontal"
                         HorizontalAlignment="Center"
                         Spacing="12"
@@ -318,8 +467,13 @@
                 </ToggleButton>
             </StackPanel>
 
-            <!-- Volume Bar -->
-            <Grid Grid.Row="6" ColumnSpacing="8" Margin="6,0,6,10">
+            <!-- Volume Bar (constrained cleanly within cover art width!) -->
+            <Grid x:Name="VolumeBarHost"
+                  Grid.Row="5"
+                  Width="264"
+                  HorizontalAlignment="Center"
+                  ColumnSpacing="8"
+                  Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
@@ -348,31 +502,11 @@
                            VerticalAlignment="Center"
                            TextAlignment="Right" />
             </Grid>
-
-            <!-- Bottom-Left Settings Button -->
-            <StackPanel Grid.Row="7" Spacing="8">
-                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                <Button x:Name="SettingsNavButton"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Left"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        CornerRadius="6"
-                        Padding="12,9"
-                        Click="SettingsNavButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                        <FontIcon Glyph="&#xE713;" FontSize="16" />
-                        <TextBlock x:Name="SettingsNavLabel"
-                                   Text="Configuración"
-                                   Style="{StaticResource BodyTextBlockStyle}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </StackPanel>
         </Grid>
 
         <!-- ==================== INVISIBLE RESIZABLE DRAG SPLITTER ==================== -->
         <Grid x:Name="SidebarSplitter"
+              Grid.Row="1"
               Grid.Column="1"
               Canvas.ZIndex="15"
               Background="Transparent"
@@ -386,91 +520,15 @@
                        Width="2"
                        HorizontalAlignment="Center"
                        VerticalAlignment="Stretch"
-                       Margin="0,56,0,16"
+                       Margin="0,8,0,16"
                        Fill="{ThemeResource AccentFillColorDefaultBrush}"
                        Opacity="0" />
         </Grid>
 
         <!-- ==================== RIGHT MAIN WORKSPACE ==================== -->
-        <Grid x:Name="RightWorkspaceGrid" Grid.Column="2" Canvas.ZIndex="1">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="52" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <!-- Top-Right Title Bar Strip: Drag Region + Instant Search + Account -->
-            <Grid x:Name="TopTitleBarGrid" Grid.Row="0" Padding="8,0,148,0" ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-
-                <Grid x:Name="TitleBarDragRegion" Grid.Column="0" Background="Transparent" />
-
-                <AutoSuggestBox x:Name="SearchBox"
-                                Grid.Column="1"
-                                Width="320"
-                                VerticalAlignment="Center"
-                                PlaceholderText="Buscar canciones, artistas, álbumes..."
-                                QueryIcon="Find"
-                                TextChanged="SearchBox_TextChanged"
-                                SuggestionChosen="SearchBox_SuggestionChosen"
-                                QuerySubmitted="SearchBox_QuerySubmitted">
-                    <AutoSuggestBox.ItemTemplate>
-                        <DataTemplate>
-                            <Grid Padding="2,4" ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="36" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <Border Width="36" Height="36" CornerRadius="4"
-                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                    <Image Source="{Binding ThumbnailUrl}" Stretch="UniformToFill" />
-                                </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock Text="{Binding Title}"
-                                               Style="{StaticResource BodyStrongTextBlockStyle}"
-                                               MaxLines="1"
-                                               TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding Artist}"
-                                               Style="{StaticResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               MaxLines="1"
-                                               TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                                <TextBlock Grid.Column="2"
-                                           Text="{Binding DurationText}"
-                                           Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                           VerticalAlignment="Center" />
-                            </Grid>
-                        </DataTemplate>
-                    </AutoSuggestBox.ItemTemplate>
-                </AutoSuggestBox>
-
-                <Button x:Name="AccountButton"
-                        Grid.Column="2"
-                        VerticalAlignment="Center"
-                        Padding="6,4,12,4"
-                        CornerRadius="18"
-                        Click="AccountButton_Click">
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <PersonPicture x:Name="AccountAvatar"
-                                       Width="24"
-                                       Height="24" />
-                        <TextBlock x:Name="AccountLabel"
-                                   Text="Iniciar sesión"
-                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-
+        <Grid x:Name="RightWorkspaceGrid" Grid.Row="1" Grid.Column="2" Canvas.ZIndex="1">
             <!-- Elevated Windows 11 Content Surface -->
             <Border x:Name="MainContentBorder"
-                    Grid.Row="1"
                     Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1,1,0,0"
@@ -484,7 +542,7 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Responsive Header Row: Back + Title | Inicio / Explorar / Biblioteca (wraps cleanly to Row 1 when narrow!) -->
+                    <!-- Responsive Header Row: Back + Title | Home / Explore / Library (wraps cleanly to Row 1 when narrow!) -->
                     <Grid x:Name="HeaderGrid" Grid.Row="0" Padding="0,0,8,0">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
@@ -496,59 +554,86 @@
                                     Visibility="Collapsed"
                                     Width="34" Height="34"
                                     Padding="0"
-                                    CornerRadius="17"
+                                    CornerRadius="8"
                                     Click="BackButton_Click">
                                 <FontIcon Glyph="&#xE72B;" FontSize="14" />
                             </Button>
                             <TextBlock x:Name="PageHeaderTitle"
-                                       Text="Inicio"
+                                       Text="Home"
                                        Style="{StaticResource TitleTextBlockStyle}"
                                        MaxLines="1"
                                        TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center" />
+                                       VerticalAlignment="Center">
+                                <TextBlock.RenderTransform>
+                                    <CompositeTransform x:Name="PageTitleTransform" />
+                                </TextBlock.RenderTransform>
+                            </TextBlock>
                         </StackPanel>
 
-                        <SelectorBar x:Name="MainNavBar"
-                                     Grid.Row="0"
-                                     HorizontalAlignment="Right"
-                                     VerticalAlignment="Center"
-                                     SelectionChanged="MainNavBar_SelectionChanged">
-                            <SelectorBarItem x:Name="NavHomeItem" Text="Inicio" IsSelected="True">
-                                <SelectorBarItem.Icon>
-                                    <FontIcon Glyph="&#xE80F;" />
-                                </SelectorBarItem.Icon>
-                            </SelectorBarItem>
-                            <SelectorBarItem x:Name="NavExploreItem" Text="Explorar">
-                                <SelectorBarItem.Icon>
-                                    <FontIcon Glyph="&#xE774;" />
-                                </SelectorBarItem.Icon>
-                            </SelectorBarItem>
-                            <SelectorBarItem x:Name="NavLibraryItem" Text="Biblioteca">
-                                <SelectorBarItem.Icon>
-                                    <FontIcon Glyph="&#xE8F1;" />
-                                </SelectorBarItem.Icon>
-                            </SelectorBarItem>
-                        </SelectorBar>
+                        <local:FluentTabBar x:Name="MainNavBar"
+                                            Grid.Row="0"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center" />
                     </Grid>
 
-                    <!-- Secondary Sub-Tabs -->
+                    <!-- Secondary Sub-Tabs (flush-left aligned with PageHeaderTitle + right-aligned New Playlist action) -->
                     <Grid Grid.Row="1">
-                        <SelectorBar x:Name="SearchFilterBar"
-                                     Visibility="Collapsed"
-                                     SelectionChanged="SearchFilterBar_SelectionChanged">
-                            <SelectorBarItem x:Name="FilterSongs" Text="Canciones" Tag="songs" IsSelected="True" />
-                            <SelectorBarItem x:Name="FilterAll" Text="Todo" Tag="all" />
-                            <SelectorBarItem x:Name="FilterAlbums" Text="Álbumes" Tag="albums" />
-                            <SelectorBarItem x:Name="FilterPlaylists" Text="Playlists" Tag="playlists" />
-                        </SelectorBar>
+                        <local:FluentTabBar x:Name="SearchFilterBar"
+                                            Visibility="Collapsed"
+                                            Margin="-11,0,0,0">
+                            <local:FluentTabBar.RenderTransform>
+                                <CompositeTransform x:Name="SearchFilterTransform" />
+                            </local:FluentTabBar.RenderTransform>
+                        </local:FluentTabBar>
 
-                        <SelectorBar x:Name="LibrarySubBar"
-                                     Visibility="Collapsed"
-                                     SelectionChanged="LibrarySubBar_SelectionChanged">
-                            <SelectorBarItem x:Name="LibPlaylistsItem" Text="Playlists" IsSelected="True" />
-                            <SelectorBarItem x:Name="LibAlbumsItem" Text="Álbumes" />
-                            <SelectorBarItem x:Name="LibLikedItem" Text="Me gusta" />
-                        </SelectorBar>
+                        <local:FluentTabBar x:Name="LibrarySubBar"
+                                            Visibility="Collapsed"
+                                            Margin="-11,0,0,0">
+                            <local:FluentTabBar.RenderTransform>
+                                <CompositeTransform x:Name="LibrarySubBarTransform" />
+                            </local:FluentTabBar.RenderTransform>
+                        </local:FluentTabBar>
+
+                        <StackPanel x:Name="LibraryActionsPanel"
+                                    Visibility="Collapsed"
+                                    Orientation="Horizontal"
+                                    Spacing="8"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,12,0">
+                            <Button x:Name="LibrarySortButton"
+                                    Padding="10,6,10,6"
+                                    CornerRadius="8"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8CB;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="LibrarySortLabel"
+                                               Text="Recently played"
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="LibraryNewPlaylistButton"
+                                    Visibility="Collapsed"
+                                    VerticalAlignment="Center"
+                                    Padding="12,6,14,6"
+                                    CornerRadius="8"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Click="LibraryNewPlaylistButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE710;" FontSize="12" />
+                                    <TextBlock x:Name="LibraryNewPlaylistLabel"
+                                               Text="New playlist"
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
                     </Grid>
 
                     <!-- Main Single-Level ScrollViewer (ZERO nested ScrollViewers -> rock-solid scrolling!) -->
@@ -566,22 +651,95 @@
                                  VerticalAlignment="Top"
                                  Canvas.ZIndex="10" />
 
-                        <InfoBar x:Name="ToastInfoBar"
-                                 IsOpen="False"
-                                 Severity="Success"
-                                 IsClosable="True"
-                                 VerticalAlignment="Bottom"
-                                 HorizontalAlignment="Right"
-                                 Margin="0,0,16,12"
-                                 Canvas.ZIndex="12" />
+                        <!-- Floating Rounded Dark Acrylic Animated Notification Toast -->
+                        <Border x:Name="ToastHost"
+                                Visibility="Collapsed"
+                                Opacity="0"
+                                VerticalAlignment="Bottom"
+                                HorizontalAlignment="Right"
+                                MaxWidth="390"
+                                Margin="0,0,16,14"
+                                Padding="12,10,10,10"
+                                CornerRadius="12"
+                                BorderThickness="1"
+                                BorderBrush="#36FFFFFF"
+                                Canvas.ZIndex="20"
+                                RenderTransformOrigin="0.5,1.0">
+                            <Border.Background>
+                                <AcrylicBrush TintColor="#1C1C20"
+                                              TintOpacity="0.86"
+                                              TintLuminosityOpacity="0.88"
+                                              FallbackColor="#EE1C1C20" />
+                            </Border.Background>
+                            <Border.RenderTransform>
+                                <CompositeTransform x:Name="ToastTransform" />
+                            </Border.RenderTransform>
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="ToastIconBadge"
+                                        Grid.Column="0"
+                                        Width="28" Height="28"
+                                        CornerRadius="14"
+                                        VerticalAlignment="Center"
+                                        Background="#2834D399">
+                                    <FontIcon x:Name="ToastIcon"
+                                              Glyph="&#xE73E;"
+                                              FontSize="13"
+                                              Foreground="#FF6EE7B7"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock x:Name="ToastTitleText"
+                                               Visibility="Collapsed"
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FFE5E7EB" />
+                                    <TextBlock x:Name="ToastMessageText"
+                                               Style="{StaticResource BodyTextBlockStyle}"
+                                               Foreground="White"
+                                               TextWrapping="Wrap"
+                                               MaxLines="3"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <Button x:Name="ToastCloseButton"
+                                        Grid.Column="2"
+                                        Width="26" Height="26"
+                                        Padding="0"
+                                        CornerRadius="13"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        VerticalAlignment="Center"
+                                        Click="ToastCloseButton_Click">
+                                    <FontIcon Glyph="&#xE711;" FontSize="10" Foreground="#CCFFFFFF" />
+                                </Button>
+                            </Grid>
+                        </Border>
 
-                        <ScrollView x:Name="MainContentScroll"
-                                    Background="Transparent"
-                                    ContentOrientation="Vertical"
-                                    VerticalScrollBarVisibility="Auto"
-                                    HorizontalScrollBarVisibility="Hidden">
-                            <StackPanel x:Name="MainContentStack" Background="Transparent" Spacing="24" Padding="0,0,12,28" />
-                        </ScrollView>
+                        <Grid x:Name="MainContentAnimatedHost"
+                              Background="Transparent"
+                              RenderTransformOrigin="0.5,0.0">
+                            <Grid.RenderTransform>
+                                <CompositeTransform x:Name="MainContentTransform" />
+                            </Grid.RenderTransform>
+                            <ScrollView x:Name="MainContentScroll"
+                                        Background="Transparent"
+                                        IsTabStop="True"
+                                        TabIndex="0"
+                                        UseSystemFocusVisuals="False"
+                                        ContentOrientation="Vertical"
+                                        VerticalScrollBarVisibility="Auto"
+                                        HorizontalScrollBarVisibility="Hidden">
+                                <StackPanel x:Name="MainContentStack"
+                                            Background="Transparent"
+                                            Spacing="24"
+                                            Padding="0,0,12,28" />
+                            </ScrollView>
+                        </Grid>
                     </Grid>
 
                     <!-- Compact Mode (< 700px) Native Windows 11 Mini-Player Bar -->
@@ -633,12 +791,12 @@
                                             Background="Transparent"
                                             Tapped="CompactPlayerInfo_Tapped">
                                     <TextBlock x:Name="CompactTitleText"
-                                               Text="Sin reproducción"
+                                               Text="Nothing playing"
                                                Style="{StaticResource BodyStrongTextBlockStyle}"
                                                MaxLines="1"
                                                TextTrimming="CharacterEllipsis" />
                                     <TextBlock x:Name="CompactArtistText"
-                                               Text="Elige una canción para escuchar"
+                                               Text="Pick a song to start listening"
                                                Style="{StaticResource CaptionTextBlockStyle}"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                MaxLines="1"

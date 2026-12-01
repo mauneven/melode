@@ -26,7 +26,16 @@ public static class WebViewEnv
                 "--autoplay-policy=no-user-gesture-required " +
                 "--disable-background-timer-throttling " +
                 "--disable-renderer-backgrounding " +
-                "--disable-backgrounding-occluded-windows"
+                "--disable-backgrounding-occluded-windows " +
+                "--disable-features=HardwareMediaKeyHandling,MediaSessionService " +
+                "--disable-extensions " +
+                "--disable-component-extensions-with-background-pages " +
+                "--disable-sync " +
+                "--disable-translate " +
+                "--disable-default-apps " +
+                "--renderer-process-limit=1 " +
+                "--disk-cache-size=10485760 " +
+                "--js-flags=--max-old-space-size=96"
         };
         _sharedEnvTask = CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, options).AsTask();
         return _sharedEnvTask;
