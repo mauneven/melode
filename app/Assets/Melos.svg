@@ -1,27 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <!-- Rich YouTube-Music-inspired wine-red / vinotinto Fluent gradient -->
-    <linearGradient id="bg" x1="12%" y1="0%" x2="88%" y2="100%">
-      <stop offset="0%" stop-color="#D91E43"/>
-      <stop offset="48%" stop-color="#960E2C"/>
-      <stop offset="100%" stop-color="#4A0618"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="26%" cy="16%" r="68%">
-      <stop offset="0%" stop-color="#FF7A96" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#FF7A96" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.36"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.05"/>
-    </linearGradient>
-    <filter id="shadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#26020C" flood-opacity="0.42"/>
-    </filter>
-  </defs>
-  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
-  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glow)"/>
-  <rect x="26" y="26" width="460" height="460" rx="110" fill="none" stroke="url(#rim)" stroke-width="4"/>
-  <!-- Sculptural continuous M / melody wave -->
-  <path d="M 134 344 L 134 214 C 134 156, 224 156, 224 214 L 224 270 C 224 300, 288 300, 288 270 L 288 214 C 288 156, 378 156, 378 214 L 378 344"
-        fill="none" stroke="#FFFFFF" stroke-width="40" stroke-linecap="round" stroke-linejoin="round" filter="url(#shadow)"/>
+  <circle cx="256" cy="256" r="232" fill="#8B1531"/>
+  <circle cx="256" cy="256" r="158" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="10"/>
+  <circle cx="256" cy="256" r="102" fill="#FFFFFF"/>
+  <path d="M 230 206 L 310 256 L 230 306 Z" fill="#8B1531"/>
 </svg>
