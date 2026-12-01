@@ -28,6 +28,18 @@ cd ..\app
 dotnet build Melos.csproj -c Release -p:Platform=x64
 ```
 
+## Running Tests
+
+```powershell
+# Rust unit & live integration tests
+cd core
+cargo test
+
+# C# xUnit unit & FFI integration tests
+cd ..\tests
+dotnet test Melos.Tests.csproj
+```
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
