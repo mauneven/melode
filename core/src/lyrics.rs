@@ -143,27 +143,47 @@ fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
     Some(minutes * 60.0 + seconds)
 }
 
-fn clean_track_title(title: &str) -> String {
+pub(crate) fn clean_track_title(title: &str) -> String {
     let mut s = title.to_string();
     for marker in [
-        "(Official Video)",
-        "(Official Audio)",
-        "(Official Music Video)",
-        "(Lyrics)",
-        "(Lyric Video)",
-        "(Audio)",
-        "[Official Video]",
-        "[Official Audio]",
-        "[Lyrics]",
+        "(official video)",
+        "(official audio)",
+        "(official music video)",
+        "(lyrics)",
+        "(lyric video)",
+        "(audio)",
+        "[official video]",
+        "[official audio]",
+        "[lyrics]",
         "(feat.",
         "(ft.",
         "(with ",
     ] {
-        if let Some(idx) = s.to_lowercase().find(&marker.to_lowercase()) {
+        if let Some(idx) = find_ascii_case_insensitive(&s, marker) {
             s.truncate(idx);
         }
     }
     s.trim().to_string()
+}
+
+/// Safe UTF-8 byte-index search for an ASCII lowercase needle inside any Unicode string (never panics).
+fn find_ascii_case_insensitive(haystack: &str, ascii_lower_needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = ascii_lower_needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    for i in 0..=(h.len() - n.len()) {
+        if haystack.is_char_boundary(i)
+            && h[i..i + n.len()]
+                .iter()
+                .zip(n.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return Some(i);
+        }
+    }
+    None
 }
 
 fn clean_artist_name(artist: &str) -> String {

@@ -57,6 +57,10 @@ pub struct Track {
     pub video_id: String,
     #[serde(default)]
     pub set_video_id: Option<String>,
+    #[serde(default)]
+    pub browse_id: Option<String>,
+    #[serde(default)]
+    pub item_kind: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,

@@ -554,6 +554,26 @@ mod tests {
         assert_eq!(lines[2].text, "Second verse");
         assert_eq!(lines[3].text, "Chorus");
         assert!((lines[3].time_secs - 62.25).abs() < 0.01);
+
+        // Unicode safety: Turkish İ expands byte length in to_lowercase() — must NEVER panic!
+        assert_eq!(lyrics::clean_track_title("İstanbul (Official Video)"), "İstanbul");
+        assert_eq!(lyrics::clean_track_title("Canción (feat. Invitado)"), "Canción");
+    }
+
+    #[test]
+    fn unit_playlist_ownership_strict() {
+        // Owned playlist with editor/delete endpoints -> editable ONLY when signed in
+        assert!(innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "PL123", true));
+        assert!(innertube::is_collection_editable(r#"{"deletePlaylistEndpoint":{}}"#, "PL123", true));
+        assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "PL123", false));
+
+        // Other users' public playlists (even with playlistSetVideoId) -> NOT editable!
+        assert!(!innertube::is_collection_editable(r#"{"playlistSetVideoId":"abc"}"#, "PLother", true));
+
+        // System playlists, mixes, and albums -> NEVER editable!
+        assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "LM", true));
+        assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "RDCLAK5uy_abc", true));
+        assert!(!innertube::is_collection_editable(r#"{"playlistEditorEndpoint":{}}"#, "MPREb_album", true));
     }
 
     #[test]
@@ -564,11 +584,27 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            // 1. Live Search
+            // 1. Live Search (Songs + Albums + Playlists!)
             let results = innertube::search(&client, "Daft Punk Instant Crush", SearchFilter::Songs, "es", None)
                 .await
                 .expect("search failed");
             assert!(!results.is_empty(), "Search returned 0 tracks");
+
+            let albums = innertube::search(&client, "Daft Punk Random Access Memories", SearchFilter::Albums, "es", None)
+                .await
+                .expect("album search failed");
+            assert!(
+                albums.iter().any(|a| a.browse_id.is_some()),
+                "Album search returned 0 browsable albums"
+            );
+
+            let playlists = innertube::search(&client, "chill lofi", SearchFilter::Playlists, "es", None)
+                .await
+                .expect("playlist search failed");
+            assert!(
+                playlists.iter().any(|p| p.browse_id.is_some()),
+                "Playlist search returned 0 browsable playlists"
+            );
 
             // 2. Live multi-page Home (>= 4 shelves)
             let home = innertube::get_home(&client, "es", None)

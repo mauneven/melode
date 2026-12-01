@@ -53,15 +53,19 @@ public sealed partial class PremiumAudioWindow : Window
         this.InitializeComponent();
 
         // Hide from taskbar, Alt+Tab, and place completely off-screen at 480x360 so #movie_player mounts cleanly
-        AppWindow.IsShownInSwitchers = false;
-        AppWindow.MoveAndResize(new RectInt32(-32000, -32000, 480, 360));
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        try { AppWindow.IsShownInSwitchers = false; } catch { }
+        try { AppWindow.MoveAndResize(new RectInt32(-32000, -32000, 480, 360)); } catch { }
+        try
         {
-            presenter.IsMinimizable = false;
-            presenter.IsMaximizable = false;
-            presenter.IsResizable = false;
-            presenter.SetBorderAndTitleBar(false, false);
+            if (AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                presenter.IsMinimizable = false;
+                presenter.IsMaximizable = false;
+                presenter.IsResizable = false;
+                presenter.SetBorderAndTitleBar(false, false);
+            }
         }
+        catch { }
 
         var hwnd = WindowNative.GetWindowHandle(this);
         int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
@@ -140,6 +144,13 @@ public sealed partial class PremiumAudioWindow : Window
                 window.__melosLastAfmtCheck = 0;
                 window.__melosQualityApplied = false;
 
+                window.__melosSetTarget = function(videoId, vol, muted) {
+                    if (videoId) window.__melosTargetId = videoId;
+                    window.__melosVol = vol;
+                    window.__melosMuted = !!muted;
+                    window.__melosApplyVol(vol, muted);
+                };
+
                 window.__melosApplyVol = function(vol, muted) {
                     window.__melosVol = vol;
                     window.__melosMuted = !!muted;
@@ -191,7 +202,7 @@ public sealed partial class PremiumAudioWindow : Window
                         const vdata = p.getVideoData ? p.getVideoData() : null;
                         const curId = (vdata && vdata.video_id) ? String(vdata.video_id) : '';
 
-                        // STRICT TRACK GUARD: If YouTube Music ever tries to play a different/radio song, mute & pause IMMEDIATELY!
+                        // STRICT TRACK GUARD: If YouTube Music ever tries to play a DIFFERENT/radio song, mute & pause IMMEDIATELY!
                         if (curId && curId !== target) {
                             try { p.mute(); p.pauseVideo(); } catch {}
                             const v = document.querySelector('video');
@@ -199,7 +210,27 @@ public sealed partial class PremiumAudioWindow : Window
                             return;
                         }
 
-                        // Ensure volume & quality are applied once the exact target video is mounted
+                        // If player just mounted on our exact watch?v=target URL with empty curId, kick playback!
+                        if (!curId) {
+                            const urlVid = new URLSearchParams(location.search).get('v') || '';
+                            if (urlVid === target) {
+                                try {
+                                    p.setVolume(Math.round(window.__melosVol));
+                                    if (window.__melosMuted) p.mute(); else p.unMute();
+                                    if (typeof p.playVideo === 'function') p.playVideo();
+                                } catch {}
+                                const v = document.querySelector('video');
+                                if (v && v.paused && !v.ended) {
+                                    try { v.play().catch(() => {}); } catch {}
+                                }
+                            }
+                            window.chrome.webview.postMessage(JSON.stringify({
+                                videoId: target, status: 'loading', pos: 0, dur: 0, ended: false, afmt: '', hasPlayer: true
+                            }));
+                            return;
+                        }
+
+                        // Exact target video is mounted (curId === target)!
                         if (curId === target) {
                             if (!window.__melosQualityApplied) {
                                 window.__melosQualityApplied = true;
@@ -216,7 +247,7 @@ public sealed partial class PremiumAudioWindow : Window
                             const dur = Number(p.getDuration ? p.getDuration() : 0) || 0;
                             const pos = Number(p.getCurrentTime ? p.getCurrentTime() : 0) || 0;
 
-                            // Check audio format once every 1.5s until known (NEVER scan performance entries 30x/sec!)
+                            // Check audio format once every 1.5s until known (checks getStatsForNerds + last 30 network entries max)
                             const now = Date.now();
                             if (!window.__melosCachedAfmt && (now - window.__melosLastAfmtCheck > 1500)) {
                                 window.__melosLastAfmtCheck = now;
@@ -226,6 +257,17 @@ public sealed partial class PremiumAudioWindow : Window
                                         if (stats) {
                                             const raw = String(stats.afmt || stats.audio_fmt || stats.fmt || '');
                                             if (raw) window.__melosCachedAfmt = raw;
+                                        }
+                                    }
+                                    if (!window.__melosCachedAfmt && performance && performance.getEntriesByType) {
+                                        const entries = performance.getEntriesByType('resource');
+                                        const stopAt = Math.max(0, entries.length - 30);
+                                        for (let i = entries.length - 1; i >= stopAt; i--) {
+                                            const n = entries[i].name || '';
+                                            if (n.includes('videoplayback')) {
+                                                const m = n.match(/[?&]itag=(774|141|251|140|250|249|139)\b/);
+                                                if (m) { window.__melosCachedAfmt = m[1]; break; }
+                                            }
                                         }
                                     }
                                 } catch {}
@@ -268,7 +310,10 @@ public sealed partial class PremiumAudioWindow : Window
             core.NavigationCompleted += async (_, args) =>
             {
                 AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow NavigationCompleted ok={args.IsSuccess} url={core.Source}");
-                await ApplyVolumeAsync(_volume, _muted);
+                var target = _targetVideoId ?? "";
+                var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
+                var m = _muted ? "true" : "false";
+                await ExecJsAsync($"window.__melosSetTarget && window.__melosSetTarget('{target}', {v}, {m})");
             };
 
             _ready = true;

@@ -147,6 +147,22 @@ pub async fn search(
                 continue;
             };
 
+            let allow_browsable = matches!(
+                filter,
+                SearchFilter::All | SearchFilter::Albums | SearchFilter::Playlists
+            );
+            let prefer_browsable = matches!(filter, SearchFilter::Albums | SearchFilter::Playlists);
+
+            let parse_search_row = |r: &Value| -> Option<Track> {
+                if prefer_browsable {
+                    parse_browsable_search_item(r).or_else(|| parse_responsive_item(r))
+                } else if allow_browsable {
+                    parse_browsable_search_item(r).or_else(|| parse_responsive_item(r))
+                } else {
+                    parse_responsive_item(r)
+                }
+            };
+
             for section in sections {
                 if let Some(card) = section.get("musicCardShelfRenderer") {
                     if let Some(track) = parse_card_shelf(card) {
@@ -157,8 +173,9 @@ pub async fn search(
                     if let Some(contents) = card.get("contents").and_then(|v| v.as_array()) {
                         for item in contents {
                             if let Some(r) = item.get("musicResponsiveListItemRenderer") {
-                                if let Some(track) = parse_responsive_item(r) {
-                                    if seen_ids.insert(track.video_id.clone()) {
+                                if let Some(track) = parse_search_row(r) {
+                                    let key = track.browse_id.clone().unwrap_or_else(|| track.video_id.clone());
+                                    if !key.is_empty() && seen_ids.insert(key) {
                                         tracks.push(track);
                                     }
                                 }
@@ -170,8 +187,9 @@ pub async fn search(
                     if let Some(contents) = shelf.get("contents").and_then(|v| v.as_array()) {
                         for item in contents {
                             if let Some(r) = item.get("musicResponsiveListItemRenderer") {
-                                if let Some(track) = parse_responsive_item(r) {
-                                    if seen_ids.insert(track.video_id.clone()) {
+                                if let Some(track) = parse_search_row(r) {
+                                    let key = track.browse_id.clone().unwrap_or_else(|| track.video_id.clone());
+                                    if !key.is_empty() && seen_ids.insert(key) {
                                         tracks.push(track);
                                     }
                                 }
@@ -457,6 +475,37 @@ pub async fn get_collection(
     let mut seen = HashSet::new();
     collect_tracks_recursive(&data, &mut tracks, &mut seen, &title, &thumbnail_url);
 
+    // Load up to 2 continuation pages so large playlists (100+ tracks) show cleanly
+    let vd = data
+        .pointer("/responseContext/visitorData")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut next_cont = find_continuation(&data);
+    for _ in 0..2 {
+        let Some(cont) = next_cont.take() else { break };
+        let enc = urlencoding::encode(&cont);
+        let url = format!(
+            "https://music.youtube.com/youtubei/v1/browse?ctoken={enc}&continuation={enc}&type=next&prettyPrint=false"
+        );
+        let cont_body = json!({ "context": web_remix_context(lang, Some(&vd)) });
+        let Ok(cresp) = apply_web_remix_headers(client.post(&url), session, Some(&vd))
+            .json(&cont_body)
+            .send()
+            .await
+        else {
+            break;
+        };
+        if !cresp.status().is_success() {
+            break;
+        }
+        let Ok(cdata) = cresp.json::<Value>().await else {
+            break;
+        };
+        collect_tracks_recursive(&cdata, &mut tracks, &mut seen, &title, &thumbnail_url);
+        next_cont = find_continuation(&cdata);
+    }
+
     if title.is_empty() {
         title = "Playlist".into();
     }
@@ -466,11 +515,7 @@ pub async fn get_collection(
         .unwrap_or(&normalized_id)
         .to_string();
     let raw_str = data.to_string();
-    let is_editable = session.is_some()
-        && playlist_id != "LM"
-        && !playlist_id.starts_with("RDCLAK")
-        && (raw_str.contains("playlistEditorEndpoint")
-            || raw_str.contains("deletePlaylistEndpoint"));
+    let is_editable = is_collection_editable(&raw_str, &playlist_id, session.is_some());
 
     Ok(CollectionDetail {
         playlist_id,
@@ -480,6 +525,17 @@ pub async fn get_collection(
         thumbnail_url,
         tracks,
     })
+}
+
+/// Strictly returns true ONLY for playlists owned by the signed-in user (never system playlists, mixes, or other users' playlists).
+pub fn is_collection_editable(raw_json: &str, playlist_id: &str, signed_in: bool) -> bool {
+    signed_in
+        && !playlist_id.is_empty()
+        && playlist_id != "LM"
+        && !playlist_id.starts_with("RDCLAK")
+        && !playlist_id.starts_with("MPREb")
+        && (raw_json.contains("playlistEditorEndpoint")
+            || raw_json.contains("deletePlaylistEndpoint"))
 }
 
 pub async fn create_playlist(
@@ -1015,6 +1071,8 @@ pub async fn get_up_next(
                 tracks.push(Track {
                     video_id: vid.to_string(),
                     set_video_id: None,
+                    browse_id: None,
+                    item_kind: None,
                     title,
                     artist,
                     album: None,
@@ -1572,6 +1630,8 @@ fn parse_card_shelf(card: &Value) -> Option<Track> {
     Some(Track {
         video_id,
         set_video_id: None,
+        browse_id: None,
+        item_kind: None,
         title,
         artist,
         album,
@@ -1580,6 +1640,59 @@ fn parse_card_shelf(card: &Value) -> Option<Track> {
         thumbnail_url,
         high_res_thumbnail_url,
         is_explicit: has_explicit_badge(card),
+    })
+}
+
+fn parse_browsable_search_item(item: &Value) -> Option<Track> {
+    let browse_id = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let page_type = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let kind = if page_type.contains("ALBUM") || browse_id.starts_with("MPREb") {
+        "album"
+    } else if page_type.contains("PLAYLIST") || browse_id.starts_with("VL") || browse_id.starts_with("PL") {
+        "playlist"
+    } else {
+        return None;
+    };
+
+    let cols = item.get("flexColumns").and_then(|v| v.as_array())?;
+    let title = cols
+        .first()
+        .and_then(|c| c.pointer("/musicResponsiveListItemFlexColumnRenderer/text"))
+        .and_then(|v| runs_text(Some(v)))?;
+
+    let mut meta_parts = Vec::new();
+    for col in cols.iter().skip(1) {
+        if let Some(txt) = col.pointer("/musicResponsiveListItemFlexColumnRenderer/text") {
+            meta_parts.extend(runs_parts(Some(txt)));
+        }
+    }
+    let artist = if meta_parts.is_empty() {
+        kind.to_string()
+    } else {
+        meta_parts.join(" • ")
+    };
+    let (thumbnail_url, high_res_thumbnail_url) =
+        extract_thumbnails(item.pointer("/thumbnail/musicThumbnailRenderer/thumbnail"));
+
+    Some(Track {
+        video_id: String::new(),
+        set_video_id: None,
+        browse_id: Some(browse_id),
+        item_kind: Some(kind.to_string()),
+        title,
+        artist,
+        album: None,
+        duration_secs: 0.0,
+        duration_text: String::new(),
+        thumbnail_url,
+        high_res_thumbnail_url,
+        is_explicit: has_explicit_badge(item),
     })
 }
 
@@ -1629,6 +1742,8 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     Some(Track {
         video_id,
         set_video_id,
+        browse_id: None,
+        item_kind: None,
         title,
         artist,
         album,

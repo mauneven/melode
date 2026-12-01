@@ -20,7 +20,9 @@ public record TrackDto(
     [property: JsonPropertyName("duration_text")] string DurationText,
     [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
     [property: JsonPropertyName("high_res_thumbnail_url")] string HighResThumbnailUrl,
-    [property: JsonPropertyName("is_explicit")] bool IsExplicit
+    [property: JsonPropertyName("is_explicit")] bool IsExplicit,
+    [property: JsonPropertyName("browse_id")] string? BrowseId = null,
+    [property: JsonPropertyName("item_kind")] string? ItemKind = null
 )
 {
     public string Subtitle => string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} • {Album}";

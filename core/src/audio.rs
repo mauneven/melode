@@ -585,7 +585,7 @@ fn to_stereo(raw: &[f32], channels: usize) -> Vec<f32> {
 }
 
 fn resample_stereo(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
-    if src_rate == dst_rate || input.len() < 4 {
+    if src_rate == 0 || dst_rate == 0 || src_rate == dst_rate || input.len() < 4 {
         return input.to_vec();
     }
     let src_frames = input.len() / 2;

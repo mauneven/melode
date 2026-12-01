@@ -101,8 +101,9 @@ public sealed partial class MainWindow : Window
         TextBlock Text,
         ScaleTransform Scale);
 
-    // Native Windows 11 SMTC
+    // Native Windows 11 SMTC + Deterministic Win32 Mouse-Wheel Router
     private SystemMediaTransportControls? _smtc;
+    private WheelScrollRouter? _wheelRouter;
 
     public MainWindow()
     {
@@ -137,6 +138,19 @@ public sealed partial class MainWindow : Window
         SeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
         SeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
 
+        // Deterministic Win32 WM_MOUSEWHEEL router (guarantees smooth, isolated, bidirectional scrolling on every panel!)
+        var mainHwnd = WindowNative.GetWindowHandle(this);
+        _wheelRouter = new WheelScrollRouter(mainHwnd, () => Content);
+        _wheelRouter.Register(QueueScrollView, () => QueueStage.Visibility == Visibility.Visible);
+        _wheelRouter.Register(LyricsScrollView, () => LyricsStage.Visibility == Visibility.Visible);
+        _wheelRouter.Register(MainContentScroll, () => true);
+
+        Activated += (_, _) => _wheelRouter?.AttachToWindowTree();
+        if (Content is FrameworkElement rootFe)
+        {
+            rootFe.Loaded += (_, _) => _wheelRouter?.AttachToWindowTree();
+        }
+
         // Set horizontal resize cursor on splitter
         try
         {
@@ -163,8 +177,11 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _pollTimer.Stop();
+            _wheelRouter?.Dispose();
             CoreBridge.Stop();
             try { _premiumWindow?.Close(); } catch { }
+            try { Application.Current.Exit(); } catch { }
+            Environment.Exit(0);
         };
     }
 
@@ -273,6 +290,11 @@ public sealed partial class MainWindow : Window
         ToolTipService.SetToolTip(PlayPauseButton, L10n.Get("play_pause"));
         ToolTipService.SetToolTip(NextButton, L10n.Get("next"));
         ToolTipService.SetToolTip(BackButton, L10n.Get("back"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ShuffleButton, L10n.Get("shuffle"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PrevButton, L10n.Get("prev"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PlayPauseButton, L10n.Get("play_pause"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(NextButton, L10n.Get("next"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BackButton, L10n.Get("back"));
         UpdateRepeatTooltip();
 
         PlaybackErrorBar.Title = L10n.Get("playback_error");
@@ -486,6 +508,7 @@ public sealed partial class MainWindow : Window
         if (mappedStatus != _playbackStatus)
         {
             _playbackStatus = mappedStatus;
+            AudioQualityHelper.LogDiagnostic($"Premium status [{st.VideoId}] => {mappedStatus} (pos={st.Pos:0.0}/{st.Dur:0.0}s, afmt='{st.Afmt}')");
             UpdateTransportUi(mappedStatus, qualityLabel, null);
             UpdateSmtcStatus(_playbackStatus);
         }
@@ -789,6 +812,7 @@ public sealed partial class MainWindow : Window
     // ==================== NAVIGATION ====================
     private void ResetMainScroll()
     {
+        _wheelRouter?.ResetTarget(MainContentScroll);
         MainContentScroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
     }
 
@@ -818,6 +842,10 @@ public sealed partial class MainWindow : Window
             case "library":
                 MainNavBar.SelectedItem = NavLibraryItem;
                 _ = LoadLibraryAsync();
+                break;
+            case "search" when !string.IsNullOrWhiteSpace(_currentSearchQuery):
+                _previousPage = "home";
+                _ = ExecuteSearchAsync(_currentSearchQuery, _currentSearchFilter);
                 break;
             default:
                 MainNavBar.SelectedItem = NavHomeItem;
@@ -1056,7 +1084,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenCollectionAsync(string browseId, string fallbackTitle)
     {
-        if (_activePage is "home" or "explore" or "library")
+        if (_activePage is "home" or "explore" or "library" or "search")
             _previousPage = _activePage;
 
         _activePage = "collection";
@@ -1302,7 +1330,7 @@ public sealed partial class MainWindow : Window
                 _exploreCache = null;
                 _libraryCache = null;
                 ApplyLocalization();
-                OpenSettingsPage();
+                DispatcherQueue.TryEnqueue(OpenSettingsPage);
             }
         };
         MainContentStack.Children.Add(BuildSettingsCard(
@@ -1725,8 +1753,12 @@ public sealed partial class MainWindow : Window
             var track = tracks[i];
             listPanel.Children.Add(BuildTrackRow(track, () =>
             {
-                if (queueContext is not null) PlayListAsQueue(queueContext, idx);
-                else _ = PlayTrackAsync(track, resetQueue: true);
+                if (!string.IsNullOrEmpty(track.BrowseId))
+                    _ = OpenCollectionAsync(track.BrowseId, track.Title);
+                else if (queueContext is not null)
+                    PlayListAsQueue(queueContext, idx);
+                else
+                    _ = PlayTrackAsync(track, resetQueue: true);
             }, editablePlaylistId));
         }
         MainContentStack.Children.Add(listPanel);
@@ -1785,20 +1817,28 @@ public sealed partial class MainWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis
         });
 
-        var durText = new TextBlock
-        {
-            Text = track.DurationText,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        FrameworkElement rightElement = !string.IsNullOrEmpty(track.BrowseId)
+            ? new FontIcon
+            {
+                Glyph = "\uE76C",
+                FontSize = 12,
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            }
+            : new TextBlock
+            {
+                Text = track.DurationText,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
         Grid.SetColumn(thumb, 0);
         Grid.SetColumn(textStack, 1);
-        Grid.SetColumn(durText, 2);
+        Grid.SetColumn(rightElement, 2);
         grid.Children.Add(thumb);
         grid.Children.Add(textStack);
-        grid.Children.Add(durText);
+        grid.Children.Add(rightElement);
 
         var rowBtn = new Button
         {
@@ -1812,11 +1852,14 @@ public sealed partial class MainWindow : Window
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1)
         };
-        rowBtn.RightTapped += (s, args) =>
+        if (string.IsNullOrEmpty(track.BrowseId))
         {
-            var flyout = BuildTrackContextFlyout(track, editablePlaylistId);
-            flyout.ShowAt(rowBtn, args.GetPosition(rowBtn));
-        };
+            rowBtn.RightTapped += (s, args) =>
+            {
+                var flyout = BuildTrackContextFlyout(track, editablePlaylistId);
+                flyout.ShowAt(rowBtn, args.GetPosition(rowBtn));
+            };
+        }
         rowBtn.Click += (_, _) => onClick();
         return rowBtn;
     }
@@ -1894,7 +1937,11 @@ public sealed partial class MainWindow : Window
                 addPlaylistSub.Items.Add(new MenuFlyoutSeparator());
                 foreach (var pl in _libraryCache.Playlists)
                 {
-                    if (string.IsNullOrEmpty(pl.BrowseId) || pl.BrowseId == "VLLM") continue;
+                    if (string.IsNullOrEmpty(pl.BrowseId)
+                        || pl.BrowseId == "VLLM"
+                        || pl.BrowseId.StartsWith("VLRDCLAK", StringComparison.OrdinalIgnoreCase)
+                        || pl.BrowseId.StartsWith("RDCLAK", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     var targetPl = pl;
                     var item = new MenuFlyoutItem { Text = pl.Title };
                     item.Click += async (_, _) =>
@@ -2415,13 +2462,28 @@ public sealed partial class MainWindow : Window
 
     private async Task PlayTrackAsync(TrackDto track, bool resetQueue)
     {
+        try
+        {
+            await PlayTrackCoreAsync(track, resetQueue);
+        }
+        catch (Exception ex)
+        {
+            AudioQualityHelper.LogDiagnostic($"PlayTrackAsync EXCEPTION for {track.VideoId}: {ex}");
+            PlaybackErrorBar.Message = ex.Message;
+            PlaybackErrorBar.IsOpen = true;
+        }
+    }
+
+    private async Task PlayTrackCoreAsync(TrackDto track, bool resetQueue)
+    {
         // Guard against rapid duplicate triggers (e.g. double-click or suggestion events)
         var now = DateTime.UtcNow;
-        if (_lastPlayedVideoId == track.VideoId && (now - _lastPlayedAt).TotalMilliseconds < 450)
+        if (_lastPlayedVideoId == track.VideoId && (now - _lastPlayedAt).TotalMilliseconds < 300)
             return;
         _lastPlayedVideoId = track.VideoId;
         _lastPlayedAt = now;
         long playGen = ++_playGeneration;
+        AudioQualityHelper.LogDiagnostic($"PlayTrack [{track.VideoId}] '{track.Title}' (signedIn={_account.SignedIn}, quality={_settings.AudioQuality}, premium={ShouldUsePremiumMaxAudio()})");
 
         _currentTrack = track;
         _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : 1;
@@ -2615,6 +2677,7 @@ public sealed partial class MainWindow : Window
                 _syncedLines = lines;
                 BuildSyncedLyricsUi(lines);
                 LyricsScrollView.Visibility = Visibility.Visible;
+                _wheelRouter?.ResetTarget(LyricsScrollView);
                 LyricsScrollView.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
                 return;
             }
@@ -2637,6 +2700,7 @@ public sealed partial class MainWindow : Window
                     });
                 }
                 LyricsScrollView.Visibility = Visibility.Visible;
+                _wheelRouter?.ResetTarget(LyricsScrollView);
                 LyricsScrollView.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
                 return;
             }

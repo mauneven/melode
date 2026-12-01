@@ -101,6 +101,16 @@ public class CoreBridgeIntegrationTests
         Assert.NotNull(tracks);
         Assert.NotEmpty(tracks!);
 
+        var (albums, albumErr) = await CoreBridge.SearchAsync("Daft Punk Random Access Memories", "albums");
+        Assert.Null(albumErr);
+        Assert.NotNull(albums);
+        Assert.Contains(albums!, a => !string.IsNullOrEmpty(a.BrowseId));
+
+        var (playlists, plErr) = await CoreBridge.SearchAsync("chill lofi", "playlists");
+        Assert.Null(plErr);
+        Assert.NotNull(playlists);
+        Assert.Contains(playlists!, p => !string.IsNullOrEmpty(p.BrowseId));
+
         var (home, homeErr) = await CoreBridge.GetHomeAsync();
         Assert.Null(homeErr);
         Assert.NotNull(home);

@@ -20,6 +20,9 @@ public sealed partial class SignInWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarArea);
         AppWindow.Resize(new SizeInt32(520, 720));
+        var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Melos.ico");
+        if (System.IO.File.Exists(iconPath))
+            AppWindow.SetIcon(iconPath);
 
         _ = InitializeWebViewAsync();
     }
@@ -48,8 +51,9 @@ public sealed partial class SignInWindow : Window
                 await TryCaptureSessionCookiesAsync();
             };
 
-            // Direct official Google login redirecting to YouTube Music
-            core.Navigate("https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=es");
+            // Direct official Google login redirecting to YouTube Music (localized to app language)
+            var hl = L10n.Lang is "en" or "pt" ? L10n.Lang : "es";
+            core.Navigate($"https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl={hl}");
         }
         catch
         {
