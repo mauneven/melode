@@ -467,9 +467,10 @@ pub async fn get_collection(
         .to_string();
     let raw_str = data.to_string();
     let is_editable = session.is_some()
+        && playlist_id != "LM"
+        && !playlist_id.starts_with("RDCLAK")
         && (raw_str.contains("playlistEditorEndpoint")
-            || raw_str.contains("ACTION_REMOVE_VIDEO")
-            || (playlist_id.starts_with("PL") && tracks.iter().any(|t| t.set_video_id.is_some())));
+            || raw_str.contains("deletePlaylistEndpoint"));
 
     Ok(CollectionDetail {
         playlist_id,

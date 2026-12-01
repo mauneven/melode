@@ -144,7 +144,19 @@ public sealed partial class PremiumAudioWindow : Window
                             pos = Number(p.getCurrentTime ? p.getCurrentTime() : 0) || 0;
                             if (p.getStatsForNerds) {
                                 const stats = p.getStatsForNerds();
-                                if (stats && stats.afmt) afmt = String(stats.afmt);
+                                if (stats) {
+                                    afmt = String(stats.afmt || stats.audio_fmt || stats.fmt || '');
+                                }
+                            }
+                            if (!afmt) {
+                                const entries = performance.getEntriesByType('resource');
+                                for (let i = entries.length - 1; i >= 0; i--) {
+                                    const n = entries[i].name || '';
+                                    if (n.includes('videoplayback')) {
+                                        const m = n.match(/[?&]itag=(774|141|251|140|250|249|139)\b/);
+                                        if (m) { afmt = m[1]; break; }
+                                    }
+                                }
                             }
                             if (ps === 1) status = 'playing';
                             else if (ps === 2) status = 'paused';

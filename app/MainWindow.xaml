@@ -174,23 +174,21 @@
                                VerticalAlignment="Center"
                                TextAlignment="Center"
                                Margin="16" />
-                    <ScrollViewer x:Name="LyricsScrollViewer"
-                                  Background="Transparent"
-                                  VerticalScrollMode="Enabled"
-                                  VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollMode="Disabled"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  BringIntoViewOnFocusChange="False"
-                                  Visibility="Collapsed">
+                    <ScrollView x:Name="LyricsScrollView"
+                                Background="Transparent"
+                                ContentOrientation="Vertical"
+                                VerticalScrollBarVisibility="Auto"
+                                HorizontalScrollBarVisibility="Hidden"
+                                Visibility="Collapsed">
                         <StackPanel x:Name="LyricsLinesPanel"
                                     Background="Transparent"
                                     Spacing="14"
                                     Padding="4,40,12,220" />
-                    </ScrollViewer>
+                    </ScrollView>
                 </Grid>
             </Grid>
 
-            <!-- STAGE 3: Up Next Queue (with Album Cover Thumbnails on the Left!) -->
+            <!-- STAGE 3: Up Next Queue (Modern ScrollView + Zero-Overlap Opaque Cards + Drag-and-Drop Reorder!) -->
             <Grid x:Name="QueueStage" Grid.Row="1" Background="Transparent" Visibility="Collapsed" RowSpacing="8" Padding="2,4">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -200,78 +198,17 @@
                            Text="A continuación"
                            Style="{StaticResource BodyStrongTextBlockStyle}"
                            Margin="6,0" />
-                <ListView x:Name="QueueListView"
-                          Grid.Row="1"
-                          Background="Transparent"
-                          SelectionMode="Single"
-                          IsItemClickEnabled="True"
-                          CanReorderItems="True"
-                          CanDragItems="True"
-                          AllowDrop="True"
-                          ScrollViewer.VerticalScrollBarVisibility="Auto"
-                          ScrollViewer.BringIntoViewOnFocusChange="False"
-                          ItemClick="QueueListView_ItemClick"
-                          RightTapped="QueueListView_RightTapped">
-                    <ListView.ItemContainerTransitions>
-                        <TransitionCollection>
-                            <ReorderThemeTransition />
-                        </TransitionCollection>
-                    </ListView.ItemContainerTransitions>
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="2,2" />
-                            <Setter Property="MinHeight" Value="54" />
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                    <ListView.ItemTemplate>
-                        <DataTemplate>
-                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="6"
-                                    Padding="8,6">
-                                <Grid ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="40" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0"
-                                            Width="40"
-                                            Height="40"
-                                            CornerRadius="5"
-                                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                        <Image Source="{Binding ThumbnailUrl}" Stretch="UniformToFill" />
-                                    </Border>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock Text="{Binding Title}"
-                                                   Style="{StaticResource BodyStrongTextBlockStyle}"
-                                                   MaxLines="1"
-                                                   TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{Binding Artist}"
-                                                   Style="{StaticResource CaptionTextBlockStyle}"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                   MaxLines="1"
-                                                   TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="2"
-                                               Text="{Binding DurationText}"
-                                               Style="{StaticResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                               VerticalAlignment="Center" />
-                                    <FontIcon Grid.Column="3"
-                                              Glyph="&#xE700;"
-                                              FontSize="12"
-                                              Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                              VerticalAlignment="Center"
-                                              Opacity="0.55" />
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
+                <ScrollView x:Name="QueueScrollView"
+                            Grid.Row="1"
+                            Background="Transparent"
+                            ContentOrientation="Vertical"
+                            VerticalScrollBarVisibility="Auto"
+                            HorizontalScrollBarVisibility="Hidden">
+                    <StackPanel x:Name="QueueItemsPanel"
+                                Background="Transparent"
+                                Spacing="4"
+                                Padding="2,4,8,16" />
+                </ScrollView>
             </Grid>
 
             <!-- Error InfoBar (only visible on actual error) -->
@@ -605,15 +542,13 @@
                                  Margin="0,0,16,12"
                                  Canvas.ZIndex="12" />
 
-                        <ScrollViewer x:Name="MainContentScroll"
-                                      Background="Transparent"
-                                      VerticalScrollMode="Enabled"
-                                      VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollMode="Disabled"
-                                      HorizontalScrollBarVisibility="Disabled"
-                                      BringIntoViewOnFocusChange="False">
+                        <ScrollView x:Name="MainContentScroll"
+                                    Background="Transparent"
+                                    ContentOrientation="Vertical"
+                                    VerticalScrollBarVisibility="Auto"
+                                    HorizontalScrollBarVisibility="Hidden">
                             <StackPanel x:Name="MainContentStack" Background="Transparent" Spacing="24" Padding="0,0,12,28" />
-                        </ScrollViewer>
+                        </ScrollView>
                     </Grid>
                 </Grid>
             </Border>

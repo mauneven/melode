@@ -13,6 +13,7 @@ using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Media;
 using Windows.Storage.Streams;
@@ -69,12 +70,15 @@ public sealed partial class MainWindow : Window
     private readonly List<LyricRowVisual> _lyricControls = new();
     private int _activeLyricIndex = -1;
 
-    // Single active track-change storyboard + duplicate-play guard
-    private Storyboard? _trackAnimStoryboard;
+    // Single active track-change storyboards + duplicate-play guard + queue drag state
+    private Storyboard? _trackMetaStoryboard;
+    private Storyboard? _coverRevealStoryboard;
     private string? _lastPlayedVideoId;
     private DateTime _lastPlayedAt = DateTime.MinValue;
     private string? _activeCollectionBrowseId;
     private CollectionDetailDto? _activeCollection;
+    private int _dragQueueFromIndex = -1;
+    private bool _queueRenderPending;
 
     private sealed record LyricRowVisual(
         Button Button,
@@ -106,26 +110,9 @@ public sealed partial class MainWindow : Window
         SidebarColumn.Width = new GridLength(initW);
         UpdateResponsiveCoverSize(initW);
 
-        QueueListView.ItemsSource = _queue;
         _queue.CollectionChanged += (_, _) =>
         {
-            // Keep _queueIndex synced when user drags & reorders songs in the Queue!
-            if (_currentTrack is not null)
-            {
-                int idx = -1;
-                for (int i = 0; i < _queue.Count; i++)
-                {
-                    if (_queue[i].VideoId == _currentTrack.VideoId)
-                    {
-                        idx = i;
-                        break;
-                    }
-                }
-                _queueIndex = idx;
-                if (idx >= 0 && QueueListView.SelectedIndex != idx)
-                    QueueListView.SelectedIndex = idx;
-            }
-            QueueHeaderText.Text = $"{L10n.Get("up_next")} ({_queue.Count})";
+            SyncQueueIndexAndRender();
         };
 
         SeekSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(SeekSlider_PointerPressed), true);
@@ -294,32 +281,69 @@ public sealed partial class MainWindow : Window
     }
 
     // ==================== SMOOTH TRACK-CHANGE ANIMATION ====================
-    private void PlayTrackChangeAnimation()
+    private void PlayMetaTransitionAnimation()
     {
         try
         {
-            _trackAnimStoryboard?.Stop();
-            _trackAnimStoryboard = null;
-
-            CoverAnimatedHost.Opacity = 0;
-            CoverTransform.ScaleX = 0.94;
-            CoverTransform.ScaleY = 0.94;
-            CoverTransform.TranslateY = 10;
+            _trackMetaStoryboard?.Stop();
+            _trackMetaStoryboard = null;
 
             TrackMetaAnimatedHost.Opacity = 0;
-            TrackMetaTransform.TranslateY = 8;
+            TrackMetaTransform.TranslateY = 10;
 
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             var sb = new Storyboard();
 
-            void AddAnim(DependencyObject target, string prop, double from, double to, int ms, int delayMs = 0)
+            var op = new DoubleAnimation
+            {
+                From = 0,
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(300)),
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(op, TrackMetaAnimatedHost);
+            Storyboard.SetTargetProperty(op, "Opacity");
+            sb.Children.Add(op);
+
+            var ty = new DoubleAnimation
+            {
+                From = 10,
+                To = 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(340)),
+                EasingFunction = ease
+            };
+            Storyboard.SetTarget(ty, TrackMetaTransform);
+            Storyboard.SetTargetProperty(ty, "TranslateY");
+            sb.Children.Add(ty);
+
+            _trackMetaStoryboard = sb;
+            sb.Begin();
+        }
+        catch { }
+    }
+
+    private void PlayCoverRevealAnimation()
+    {
+        try
+        {
+            _coverRevealStoryboard?.Stop();
+            _coverRevealStoryboard = null;
+
+            CoverAnimatedHost.Opacity = 0;
+            CoverTransform.ScaleX = 0.94;
+            CoverTransform.ScaleY = 0.94;
+            CoverTransform.TranslateY = 8;
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var sb = new Storyboard();
+
+            void Add(DependencyObject target, string prop, double from, double to, int ms)
             {
                 var anim = new DoubleAnimation
                 {
                     From = from,
                     To = to,
                     Duration = new Duration(TimeSpan.FromMilliseconds(ms)),
-                    BeginTime = TimeSpan.FromMilliseconds(delayMs),
                     EasingFunction = ease
                 };
                 Storyboard.SetTarget(anim, target);
@@ -327,15 +351,12 @@ public sealed partial class MainWindow : Window
                 sb.Children.Add(anim);
             }
 
-            AddAnim(CoverAnimatedHost, "Opacity", 0, 1, 280);
-            AddAnim(CoverTransform, "ScaleX", 0.94, 1.0, 340);
-            AddAnim(CoverTransform, "ScaleY", 0.94, 1.0, 340);
-            AddAnim(CoverTransform, "TranslateY", 10, 0, 320);
+            Add(CoverAnimatedHost, "Opacity", 0, 1, 320);
+            Add(CoverTransform, "ScaleX", 0.94, 1.0, 380);
+            Add(CoverTransform, "ScaleY", 0.94, 1.0, 380);
+            Add(CoverTransform, "TranslateY", 8, 0, 360);
 
-            AddAnim(TrackMetaAnimatedHost, "Opacity", 0, 1, 260, 50);
-            AddAnim(TrackMetaTransform, "TranslateY", 8, 0, 300, 50);
-
-            _trackAnimStoryboard = sb;
+            _coverRevealStoryboard = sb;
             sb.Begin();
         }
         catch { }
@@ -734,7 +755,7 @@ public sealed partial class MainWindow : Window
     // ==================== NAVIGATION ====================
     private void ResetMainScroll()
     {
-        MainContentScroll.ChangeView(null, 0, null, disableAnimation: true);
+        MainContentScroll.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
     }
 
     private void MainNavBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
@@ -1878,10 +1899,150 @@ public sealed partial class MainWindow : Window
         return flyout;
     }
 
-    private void QueueListView_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    // ==================== MODERN ZERO-OVERLAP QUEUE PANEL & DRAG-DROP REORDER ====================
+    private void SyncQueueIndexAndRender()
     {
-        if (e.OriginalSource is FrameworkElement fe && fe.DataContext is TrackDto track)
+        if (_currentTrack is not null)
         {
+            var idx = -1;
+            for (int i = 0; i < _queue.Count; i++)
+            {
+                if (_queue[i].VideoId == _currentTrack.VideoId)
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx >= 0) _queueIndex = idx;
+        }
+        else if (_queue.Count == 0)
+        {
+            _queueIndex = -1;
+        }
+
+        QueueHeaderText.Text = _queue.Count > 0
+            ? $"{L10n.Get("up_next")} ({_queue.Count})"
+            : L10n.Get("up_next");
+
+        if (_queueRenderPending) return;
+        _queueRenderPending = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _queueRenderPending = false;
+            RenderQueuePanel();
+        });
+    }
+
+    private void RenderQueuePanel()
+    {
+        if (QueueItemsPanel is null) return;
+        QueueItemsPanel.Children.Clear();
+
+        for (int i = 0; i < _queue.Count; i++)
+        {
+            int idx = i;
+            var track = _queue[i];
+            bool isCurrent = idx == _queueIndex;
+
+            var topDropLine = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                Margin = new Thickness(6, 0, 6, 2),
+                Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+                Opacity = 0
+            };
+            var bottomDropLine = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                Margin = new Thickness(6, 2, 6, 0),
+                Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+                Opacity = 0
+            };
+
+            var rowGrid = new Grid { ColumnSpacing = 10, HorizontalAlignment = HorizontalAlignment.Stretch };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var activeBar = new Border
+            {
+                Width = 3,
+                Height = 24,
+                CornerRadius = new CornerRadius(1.5),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+                Opacity = isCurrent ? 1.0 : 0.0
+            };
+
+            var thumb = new Border
+            {
+                Width = 40,
+                Height = 40,
+                CornerRadius = new CornerRadius(6),
+                Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"]
+            };
+            if (Uri.TryCreate(track.ThumbnailUrl, UriKind.Absolute, out var uri))
+            {
+                thumb.Child = new Image
+                {
+                    Source = new BitmapImage(uri) { DecodePixelWidth = 84 },
+                    Stretch = Stretch.UniformToFill
+                };
+            }
+
+            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            textStack.Children.Add(new TextBlock
+            {
+                Text = track.Title,
+                Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+                Foreground = isCurrent
+                    ? (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"]
+                    : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            textStack.Children.Add(new TextBlock
+            {
+                Text = track.Artist,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var durText = new TextBlock
+            {
+                Text = track.DurationText,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                Foreground = (Brush)Application.Current.Resources["TextFillColorTertiaryBrush"],
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var gripIcon = new FontIcon
+            {
+                Glyph = "\uE700",
+                FontSize = 11,
+                Opacity = 0.45,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 0, 0)
+            };
+
+            Grid.SetColumn(activeBar, 0);
+            Grid.SetColumn(thumb, 1);
+            Grid.SetColumn(textStack, 2);
+            Grid.SetColumn(durText, 3);
+            Grid.SetColumn(gripIcon, 4);
+            rowGrid.Children.Add(activeBar);
+            rowGrid.Children.Add(thumb);
+            rowGrid.Children.Add(textStack);
+            rowGrid.Children.Add(durText);
+            rowGrid.Children.Add(gripIcon);
+
+            // Context menu with "Remove from queue"
             var flyout = BuildTrackContextFlyout(track, null);
             flyout.Items.Add(new MenuFlyoutSeparator());
             var rem = new MenuFlyoutItem
@@ -1891,11 +2052,113 @@ public sealed partial class MainWindow : Window
             };
             rem.Click += (_, _) =>
             {
-                int idx = _queue.IndexOf(track);
-                if (idx >= 0) _queue.RemoveAt(idx);
+                int removeAt = _queue.IndexOf(track);
+                if (removeAt >= 0) _queue.RemoveAt(removeAt);
             };
             flyout.Items.Add(rem);
-            flyout.ShowAt(fe, e.GetPosition(fe));
+
+            // 100% opaque Fluent card (never bleeds through or overlaps other tracks while dragging!)
+            var cardBorder = new Border
+            {
+                Background = (Brush)Application.Current.Resources[
+                    isCurrent ? "SolidBackgroundFillColorTertiaryBrush" : "SolidBackgroundFillColorSecondaryBrush"],
+                BorderBrush = (Brush)Application.Current.Resources[
+                    isCurrent ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"],
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 7, 10, 7),
+                ContextFlyout = flyout,
+                Child = rowGrid
+            };
+
+            var wrapper = new StackPanel
+            {
+                Spacing = 0,
+                CanDrag = true,
+                AllowDrop = true,
+                Background = new SolidColorBrush(Colors.Transparent)
+            };
+            wrapper.Children.Add(topDropLine);
+            wrapper.Children.Add(cardBorder);
+            wrapper.Children.Add(bottomDropLine);
+
+            wrapper.PointerEntered += (_, _) =>
+            {
+                if (!isCurrent)
+                    cardBorder.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"];
+            };
+            wrapper.PointerExited += (_, _) =>
+            {
+                if (!isCurrent)
+                    cardBorder.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorSecondaryBrush"];
+            };
+            wrapper.Tapped += (_, _) =>
+            {
+                var currentIdx = _queue.IndexOf(track);
+                if (currentIdx >= 0)
+                {
+                    _queueIndex = currentIdx;
+                    SyncQueueIndexAndRender();
+                    _ = PlayTrackAsync(track, resetQueue: false);
+                }
+            };
+
+            wrapper.DragStarting += (s, args) =>
+            {
+                _dragQueueFromIndex = idx;
+                args.Data.RequestedOperation = DataPackageOperation.Move;
+                args.Data.SetText(idx.ToString());
+                cardBorder.Opacity = 0.40;
+            };
+            wrapper.DropCompleted += (_, _) =>
+            {
+                cardBorder.Opacity = 1.0;
+                _dragQueueFromIndex = -1;
+                topDropLine.Opacity = 0;
+                bottomDropLine.Opacity = 0;
+            };
+            wrapper.DragOver += (s, args) =>
+            {
+                if (_dragQueueFromIndex < 0 || _dragQueueFromIndex == idx)
+                {
+                    args.AcceptedOperation = DataPackageOperation.None;
+                    topDropLine.Opacity = 0;
+                    bottomDropLine.Opacity = 0;
+                    return;
+                }
+                args.AcceptedOperation = DataPackageOperation.Move;
+                args.DragUIOverride.IsCaptionVisible = false;
+                args.DragUIOverride.IsGlyphVisible = false;
+                var pos = args.GetPosition(wrapper);
+                bool insertBefore = pos.Y < wrapper.ActualHeight / 2.0;
+                topDropLine.Opacity = insertBefore ? 1.0 : 0.0;
+                bottomDropLine.Opacity = insertBefore ? 0.0 : 1.0;
+            };
+            wrapper.DragLeave += (_, _) =>
+            {
+                topDropLine.Opacity = 0;
+                bottomDropLine.Opacity = 0;
+            };
+            wrapper.Drop += (s, args) =>
+            {
+                topDropLine.Opacity = 0;
+                bottomDropLine.Opacity = 0;
+                int from = _dragQueueFromIndex;
+                _dragQueueFromIndex = -1;
+                if (from < 0 || from >= _queue.Count || from == idx) return;
+
+                var pos = args.GetPosition(wrapper);
+                bool insertBefore = pos.Y < wrapper.ActualHeight / 2.0;
+                int target = insertBefore ? idx : idx + 1;
+                if (from < target) target--;
+                target = Math.Clamp(target, 0, _queue.Count - 1);
+                if (from != target)
+                {
+                    _queue.Move(from, target);
+                }
+            };
+
+            QueueItemsPanel.Children.Add(wrapper);
         }
     }
 
@@ -2050,8 +2313,7 @@ public sealed partial class MainWindow : Window
         _queue.Clear();
         foreach (var t in tracks) _queue.Add(t);
         _queueIndex = Math.Clamp(startIndex, 0, _queue.Count - 1);
-        QueueListView.SelectedIndex = _queueIndex;
-        QueueHeaderText.Text = $"{L10n.Get("up_next")} ({_queue.Count})";
+        SyncQueueIndexAndRender();
         _ = PlayTrackAsync(_queue[_queueIndex], resetQueue: false);
     }
 
@@ -2080,27 +2342,58 @@ public sealed partial class MainWindow : Window
             _queue.Clear();
             _queue.Add(track);
             _queueIndex = 0;
-            QueueListView.SelectedIndex = 0;
-            QueueHeaderText.Text = $"{L10n.Get("up_next")} (1)";
         }
+        SyncQueueIndexAndRender();
 
         TrackTitleText.Text = track.Title;
         TrackArtistText.Text = track.Artist;
         LyricsMiniTitle.Text = track.Title;
         LyricsMiniArtist.Text = track.Artist;
 
+        // Animate text immediately and smoothly reveal album cover AFTER pixels decode (zero harsh pop!)
+        PlayMetaTransitionAnimation();
+
         var coverUrl = !string.IsNullOrEmpty(track.HighResThumbnailUrl)
             ? track.HighResThumbnailUrl
             : track.ThumbnailUrl;
         if (Uri.TryCreate(coverUrl, UriKind.Absolute, out var coverUri))
         {
-            var bmp = new BitmapImage(coverUri);
+            var animTrackId = track.VideoId;
+            bool revealed = false;
+            void TriggerRevealOnce()
+            {
+                if (revealed || _currentTrack?.VideoId != animTrackId) return;
+                revealed = true;
+                PlayCoverRevealAnimation();
+            }
+
+            _coverRevealStoryboard?.Stop();
+            CoverAnimatedHost.Opacity = 0;
+
+            var bmp = new BitmapImage();
+            bmp.ImageOpened += (_, _) => TriggerRevealOnce();
+            bmp.ImageFailed += (_, _) => TriggerRevealOnce();
+            bmp.UriSource = coverUri;
+
             CoverImage.Source = bmp;
             LyricsMiniCover.Source = bmp;
             CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
+
+            // Safety fallback in case a cached image skips ImageOpened
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(350);
+                DispatcherQueue.TryEnqueue(TriggerRevealOnce);
+            });
+        }
+        else
+        {
+            CoverImage.Source = null;
+            LyricsMiniCover.Source = null;
+            CoverPlaceholderIcon.Visibility = Visibility.Visible;
+            PlayCoverRevealAnimation();
         }
 
-        PlayTrackChangeAnimation();
         PlaybackErrorBar.IsOpen = false;
         UpdateSmtcMetadata(track);
 
@@ -2195,7 +2488,7 @@ public sealed partial class MainWindow : Window
         _lyricControls.Clear();
         _activeLyricIndex = -1;
         LyricsLinesPanel.Children.Clear();
-        LyricsScrollViewer.Visibility = Visibility.Collapsed;
+        LyricsScrollView.Visibility = Visibility.Collapsed;
         LyricsEmptyText.Visibility = Visibility.Collapsed;
         LyricsProgressRing.IsActive = true;
         LyricsProgressRing.Visibility = Visibility.Visible;
@@ -2213,8 +2506,8 @@ public sealed partial class MainWindow : Window
             {
                 _syncedLines = lines;
                 BuildSyncedLyricsUi(lines);
-                LyricsScrollViewer.Visibility = Visibility.Visible;
-                LyricsScrollViewer.ChangeView(null, 0, null, true);
+                LyricsScrollView.Visibility = Visibility.Visible;
+                LyricsScrollView.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
                 return;
             }
         }
@@ -2235,7 +2528,8 @@ public sealed partial class MainWindow : Window
                         Margin = new Thickness(6, 4, 6, 4)
                     });
                 }
-                LyricsScrollViewer.Visibility = Visibility.Visible;
+                LyricsScrollView.Visibility = Visibility.Visible;
+                LyricsScrollView.ScrollTo(0, 0, new ScrollingScrollOptions(ScrollingAnimationMode.Disabled));
                 return;
             }
         }
@@ -2370,7 +2664,7 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        // Smooth native DirectComposition scroll (works cleanly forward AND backward!)
+        // Smooth native Composition ScrollView scroll (works cleanly forward AND backward!)
         if (active >= 0 && active < _lyricControls.Count && LyricsStage.Visibility == Visibility.Visible)
         {
             var activeBtn = _lyricControls[active].Button;
@@ -2378,8 +2672,8 @@ public sealed partial class MainWindow : Window
             {
                 var transform = activeBtn.TransformToVisual(LyricsLinesPanel);
                 var pt = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
-                double targetY = Math.Max(0, pt.Y - (LyricsScrollViewer.ViewportHeight * 0.34));
-                LyricsScrollViewer.ChangeView(null, targetY, null, disableAnimation: false);
+                double targetY = Math.Max(0, pt.Y - (LyricsScrollView.ViewportHeight * 0.34));
+                LyricsScrollView.ScrollTo(0, targetY, new ScrollingScrollOptions(ScrollingAnimationMode.Enabled));
             }
             catch { }
         }
@@ -2417,19 +2711,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void QueueListView_ItemClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is TrackDto track)
-        {
-            var idx = _queue.IndexOf(track);
-            if (idx >= 0)
-            {
-                _queueIndex = idx;
-                _ = PlayTrackAsync(track, resetQueue: false);
-            }
-        }
-    }
-
     private void PlayPauseButton_Click(object sender, RoutedEventArgs e)
     {
         if (_playbackStatus == "playing") PauseCurrent();
@@ -2463,7 +2744,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _queueIndex = next;
-        QueueListView.SelectedIndex = next;
+        SyncQueueIndexAndRender();
         _ = PlayTrackAsync(_queue[next], resetQueue: false);
     }
 
@@ -2479,7 +2760,7 @@ public sealed partial class MainWindow : Window
         if (_queue.Count == 0) return;
         int prev = _queueIndex > 0 ? _queueIndex - 1 : (_repeatMode == 1 ? _queue.Count - 1 : 0);
         _queueIndex = prev;
-        QueueListView.SelectedIndex = prev;
+        SyncQueueIndexAndRender();
         _ = PlayTrackAsync(_queue[prev], resetQueue: false);
     }
 
