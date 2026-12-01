@@ -42,10 +42,13 @@ public sealed partial class MainWindow : Window
     private string _activePage = "home";
     private string _previousPage = "home";
 
-    // Sidebar drag resize state
+    // Sidebar drag resize + responsive breakpoint state
     private bool _isResizingSidebar;
     private double _resizeStartX;
     private double _resizeStartWidth;
+    private bool _isCompactMode;
+    private bool _compactShowPlayer;
+    private double _windowWidth = 1340.0;
 
     // Dedicated off-screen Premium 256 kbps audio window (push model — zero UI-thread IPC polling!)
     private PremiumAudioWindow? _premiumWindow;
@@ -141,9 +144,9 @@ public sealed partial class MainWindow : Window
         // Deterministic Win32 WM_MOUSEWHEEL router (guarantees smooth, isolated, bidirectional scrolling on every panel!)
         var mainHwnd = WindowNative.GetWindowHandle(this);
         _wheelRouter = new WheelScrollRouter(mainHwnd, () => Content);
-        _wheelRouter.Register(QueueScrollView, () => QueueStage.Visibility == Visibility.Visible);
-        _wheelRouter.Register(LyricsScrollView, () => LyricsStage.Visibility == Visibility.Visible);
-        _wheelRouter.Register(MainContentScroll, () => true);
+        _wheelRouter.Register(QueueScrollView, () => LeftSidebarGrid.Visibility == Visibility.Visible && QueueStage.Visibility == Visibility.Visible);
+        _wheelRouter.Register(LyricsScrollView, () => LeftSidebarGrid.Visibility == Visibility.Visible && LyricsStage.Visibility == Visibility.Visible);
+        _wheelRouter.Register(MainContentScroll, () => RightWorkspaceGrid.Visibility == Visibility.Visible);
 
         Activated += (_, _) => _wheelRouter?.AttachToWindowTree();
         if (Content is FrameworkElement rootFe)
@@ -185,10 +188,154 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    // ==================== RESIZABLE SIDEBAR SPLITTER ====================
+    // ==================== RESPONSIVE BREAKPOINTS (WIDE / MEDIUM / COMPACT) & SPLITTER ====================
+    private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_initialized || e.NewSize.Width <= 0) return;
+        _windowWidth = e.NewSize.Width;
+        ApplyResponsiveLayout(_windowWidth);
+    }
+
+    private void ApplyResponsiveLayout(double width)
+    {
+        if (width < 760)
+        {
+            _isCompactMode = true;
+            SplitterColumn.Width = new GridLength(0);
+            SidebarSplitter.Visibility = Visibility.Collapsed;
+
+            if (_compactShowPlayer)
+            {
+                SidebarColumn.Width = new GridLength(1, GridUnitType.Star);
+                MainColumn.Width = new GridLength(0);
+                LeftSidebarGrid.Visibility = Visibility.Visible;
+                RightWorkspaceGrid.Visibility = Visibility.Collapsed;
+                CompactClosePlayerButton.Visibility = Visibility.Visible;
+                CompactPlayerBar.Visibility = Visibility.Collapsed;
+                LeftSidebarGrid.Padding = new Thickness(14, 0, 14, 12);
+                // Put PlayerModeBar on Row 1 cleanly below the Windows titlebar caption controls!
+                Grid.SetRow(PlayerModeBar, 1);
+                PlayerModeBar.Margin = new Thickness(0, 0, 0, 6);
+                UpdateResponsiveCoverSize(Math.Clamp(width, 320, 420));
+            }
+            else
+            {
+                SidebarColumn.Width = new GridLength(0);
+                MainColumn.Width = new GridLength(1, GridUnitType.Star);
+                LeftSidebarGrid.Visibility = Visibility.Collapsed;
+                RightWorkspaceGrid.Visibility = Visibility.Visible;
+                CompactClosePlayerButton.Visibility = Visibility.Collapsed;
+                CompactPlayerBar.Visibility = Visibility.Visible;
+                Grid.SetRow(PlayerModeBar, 0);
+                PlayerModeBar.Margin = new Thickness(0);
+            }
+
+            MainContentBorder.CornerRadius = new CornerRadius(0);
+            MainContentBorder.BorderThickness = new Thickness(0, 1, 0, 0);
+            MainContentBorder.Padding = new Thickness(14, 10, 10, 10);
+            TopTitleBarGrid.Padding = new Thickness(10, 0, 144, 0);
+            AccountLabel.Visibility = Visibility.Collapsed;
+            AccountButton.Padding = new Thickness(4);
+            SearchBox.Width = Math.Clamp(width - 210, 130, 320);
+
+            Grid.SetRow(MainNavBar, 1);
+            MainNavBar.HorizontalAlignment = HorizontalAlignment.Left;
+            MainNavBar.Margin = new Thickness(0, 4, 0, 0);
+        }
+        else if (width < 1020)
+        {
+            _isCompactMode = false;
+            _compactShowPlayer = false;
+            CompactPlayerBar.Visibility = Visibility.Collapsed;
+            CompactClosePlayerButton.Visibility = Visibility.Collapsed;
+            LeftSidebarGrid.Visibility = Visibility.Visible;
+            RightWorkspaceGrid.Visibility = Visibility.Visible;
+            LeftSidebarGrid.Padding = new Thickness(12, 0, 6, 12);
+            Grid.SetRow(PlayerModeBar, 0);
+            PlayerModeBar.Margin = new Thickness(0);
+
+            // Minimum 328px guarantees "Reproductor | Letras | Cola" NEVER clips!
+            double sideW = Math.Clamp(width * 0.36, 328.0, 356.0);
+            SidebarColumn.Width = new GridLength(sideW);
+            SplitterColumn.Width = new GridLength(6);
+            MainColumn.Width = new GridLength(1, GridUnitType.Star);
+            SidebarSplitter.Visibility = Visibility.Visible;
+            UpdateResponsiveCoverSize(sideW);
+
+            MainContentBorder.CornerRadius = new CornerRadius(8, 0, 0, 0);
+            MainContentBorder.BorderThickness = new Thickness(1, 1, 0, 0);
+            MainContentBorder.Padding = new Thickness(18, 12, 12, 12);
+            TopTitleBarGrid.Padding = new Thickness(8, 0, 144, 0);
+            AccountLabel.Visibility = Visibility.Collapsed;
+            AccountButton.Padding = new Thickness(4);
+            double rightW = width - sideW - 6;
+            SearchBox.Width = Math.Clamp(rightW - 210, 150, 280);
+
+            Grid.SetRow(MainNavBar, 1);
+            MainNavBar.HorizontalAlignment = HorizontalAlignment.Left;
+            MainNavBar.Margin = new Thickness(0, 4, 0, 0);
+        }
+        else
+        {
+            _isCompactMode = false;
+            _compactShowPlayer = false;
+            CompactPlayerBar.Visibility = Visibility.Collapsed;
+            CompactClosePlayerButton.Visibility = Visibility.Collapsed;
+            LeftSidebarGrid.Visibility = Visibility.Visible;
+            RightWorkspaceGrid.Visibility = Visibility.Visible;
+            LeftSidebarGrid.Padding = new Thickness(14, 0, 8, 12);
+            Grid.SetRow(PlayerModeBar, 0);
+            PlayerModeBar.Margin = new Thickness(0);
+
+            double maxSide = Math.Min(580.0, width * 0.42);
+            double savedW = Math.Clamp(_settings.SidebarWidth > 100 ? _settings.SidebarWidth : 392.0, 328.0, maxSide);
+            if (!_isResizingSidebar)
+            {
+                SidebarColumn.Width = new GridLength(savedW);
+                UpdateResponsiveCoverSize(savedW);
+            }
+            SplitterColumn.Width = new GridLength(8);
+            MainColumn.Width = new GridLength(1, GridUnitType.Star);
+            SidebarSplitter.Visibility = Visibility.Visible;
+
+            MainContentBorder.CornerRadius = new CornerRadius(8, 0, 0, 0);
+            MainContentBorder.BorderThickness = new Thickness(1, 1, 0, 0);
+            MainContentBorder.Padding = new Thickness(28, 16, 20, 16);
+            TopTitleBarGrid.Padding = new Thickness(8, 0, 148, 0);
+            AccountLabel.Visibility = Visibility.Visible;
+            AccountButton.Padding = new Thickness(6, 4, 12, 4);
+            double rightW = width - SidebarColumn.Width.Value - 8;
+            SearchBox.Width = Math.Clamp(rightW - 310, 200, 340);
+
+            Grid.SetRow(MainNavBar, 0);
+            MainNavBar.HorizontalAlignment = HorizontalAlignment.Right;
+            MainNavBar.Margin = new Thickness(0);
+        }
+    }
+
+    private void CompactPlayerInfo_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (!_isCompactMode) return;
+        _compactShowPlayer = true;
+        ApplyResponsiveLayout(_windowWidth);
+    }
+
+    private void CompactExpandButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_isCompactMode) return;
+        _compactShowPlayer = true;
+        ApplyResponsiveLayout(_windowWidth);
+    }
+
+    private void CompactClosePlayerButton_Click(object sender, RoutedEventArgs e)
+    {
+        _compactShowPlayer = false;
+        ApplyResponsiveLayout(_windowWidth);
+    }
+
     private void UpdateResponsiveCoverSize(double sidebarWidth)
     {
-        double size = Math.Clamp(sidebarWidth - 96.0, 220.0, 340.0);
+        double size = Math.Clamp(sidebarWidth - 96.0, 168.0, 340.0);
         CoverAnimatedHost.Width = size;
         CoverAnimatedHost.Height = size;
         CoverBorder.Width = size;
@@ -302,6 +449,8 @@ public sealed partial class MainWindow : Window
         {
             TrackTitleText.Text = L10n.Get("not_playing");
             TrackArtistText.Text = L10n.Get("select_song");
+            CompactTitleText.Text = L10n.Get("not_playing");
+            CompactArtistText.Text = L10n.Get("select_song");
             LyricsMiniTitle.Text = L10n.Get("lyrics");
             LyricsEmptyText.Text = L10n.Get("lyrics_empty");
             QueueHeaderText.Text = L10n.Get("up_next");
@@ -533,8 +682,10 @@ public sealed partial class MainWindow : Window
 
         if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
         {
-            SeekSlider.Value = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
+            var clamped = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
+            SeekSlider.Value = clamped;
             CurrentTimeText.Text = FormatTime(st.Pos);
+            CompactProgressBar.Value = _durationSecs > 0 ? (clamped / _durationSecs) * 100.0 : 0;
         }
 
         if (_syncedLines.Count > 0 && !_isDraggingSeek)
@@ -558,6 +709,7 @@ public sealed partial class MainWindow : Window
                 double interpPos = Math.Clamp(_premiumLastPos + Math.Clamp(elapsed, 0, 1.0), 0, Math.Max(1, _durationSecs));
                 SeekSlider.Value = interpPos;
                 CurrentTimeText.Text = FormatTime(interpPos);
+                CompactProgressBar.Value = _durationSecs > 0 ? (interpPos / _durationSecs) * 100.0 : 0;
                 if (_syncedLines.Count > 0)
                     UpdateActiveLyricLine(interpPos);
             }
@@ -589,8 +741,10 @@ public sealed partial class MainWindow : Window
 
         if (!_isDraggingSeek && (_playbackStatus == "playing" || _playbackStatus == "paused"))
         {
-            SeekSlider.Value = Math.Clamp(snap.PositionSecs, 0, Math.Max(1, _durationSecs));
+            var clamped = Math.Clamp(snap.PositionSecs, 0, Math.Max(1, _durationSecs));
+            SeekSlider.Value = clamped;
             CurrentTimeText.Text = FormatTime(snap.PositionSecs);
+            CompactProgressBar.Value = _durationSecs > 0 ? (clamped / _durationSecs) * 100.0 : 0;
         }
 
         if (_syncedLines.Count > 0 && !_isDraggingSeek)
@@ -627,6 +781,11 @@ public sealed partial class MainWindow : Window
         PlayLoadingRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
         PlayPauseIcon.Visibility = loading ? Visibility.Collapsed : Visibility.Visible;
         PlayPauseIcon.Glyph = playing ? "\uE769" : "\uE768";
+
+        CompactLoadingRing.IsActive = loading;
+        CompactLoadingRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        CompactPlayPauseIcon.Visibility = loading ? Visibility.Collapsed : Visibility.Visible;
+        CompactPlayPauseIcon.Glyph = playing ? "\uE769" : "\uE768";
 
         if (!string.IsNullOrEmpty(qualityLabel))
         {
@@ -828,7 +987,15 @@ public sealed partial class MainWindow : Window
         else if (sender.SelectedItem == NavLibraryItem) _ = LoadLibraryAsync();
     }
 
-    private void SettingsNavButton_Click(object sender, RoutedEventArgs e) => OpenSettingsPage();
+    private void SettingsNavButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isCompactMode && _compactShowPlayer)
+        {
+            _compactShowPlayer = false;
+            ApplyResponsiveLayout(_windowWidth);
+        }
+        OpenSettingsPage();
+    }
 
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1106,14 +1273,16 @@ public sealed partial class MainWindow : Window
         _activeCollection = detail;
         PageHeaderTitle.Text = detail.Title;
 
-        var heroGrid = new Grid { ColumnSpacing = 20 };
-        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+        bool compactHero = _windowWidth < 1060;
+        double coverDim = compactHero ? 104.0 : 160.0;
+        var heroGrid = new Grid { ColumnSpacing = compactHero ? 14 : 20 };
+        heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(coverDim) });
         heroGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var cover = new Border
         {
-            Width = 160,
-            Height = 160,
+            Width = coverDim,
+            Height = coverDim,
             CornerRadius = new CornerRadius(10),
             Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
@@ -1122,11 +1291,11 @@ public sealed partial class MainWindow : Window
         if (Uri.TryCreate(detail.ThumbnailUrl, UriKind.Absolute, out var uri))
             cover.Child = new Image { Source = new BitmapImage(uri), Stretch = Stretch.UniformToFill };
 
-        var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 8 };
+        var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 6 };
         infoStack.Children.Add(new TextBlock
         {
             Text = detail.Title,
-            Style = (Style)Application.Current.Resources["TitleTextBlockStyle"],
+            Style = (Style)Application.Current.Resources[compactHero ? "SubtitleTextBlockStyle" : "TitleTextBlockStyle"],
             MaxLines = 2,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
@@ -1137,22 +1306,25 @@ public sealed partial class MainWindow : Window
         {
             Text = sub,
             Style = (Style)Application.Current.Resources["BodyTextBlockStyle"],
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            TextWrapping = TextWrapping.Wrap
         });
 
-        var actionsBar = BuildPlayShuffleToolbar(detail.Tracks);
+        var actionsBar = BuildPlayShuffleToolbar(detail.Tracks, compact: compactHero);
+        infoStack.Children.Add(actionsBar);
         if (detail.IsEditable)
         {
+            var editBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var editBtn = new Button
             {
-                Padding = new Thickness(14, 8, 14, 8),
+                Padding = new Thickness(12, 7, 12, 7),
                 Content = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = 8,
+                    Spacing = 6,
                     Children =
                     {
-                        new FontIcon { Glyph = "\uE70F", FontSize = 14 },
+                        new FontIcon { Glyph = "\uE70F", FontSize = 13 },
                         new TextBlock { Text = L10n.Get("edit_playlist"), VerticalAlignment = VerticalAlignment.Center }
                     }
                 }
@@ -1161,24 +1333,24 @@ public sealed partial class MainWindow : Window
 
             var delBtn = new Button
             {
-                Padding = new Thickness(14, 8, 14, 8),
+                Padding = new Thickness(12, 7, 12, 7),
                 Content = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = 8,
+                    Spacing = 6,
                     Children =
                     {
-                        new FontIcon { Glyph = "\uE74D", FontSize = 14 },
+                        new FontIcon { Glyph = "\uE74D", FontSize = 13 },
                         new TextBlock { Text = L10n.Get("delete_playlist"), VerticalAlignment = VerticalAlignment.Center }
                     }
                 }
             };
             delBtn.Click += (_, _) => _ = ShowDeletePlaylistDialogAsync(detail);
 
-            actionsBar.Children.Add(editBtn);
-            actionsBar.Children.Add(delBtn);
+            editBar.Children.Add(editBtn);
+            editBar.Children.Add(delBtn);
+            infoStack.Children.Add(editBar);
         }
-        infoStack.Children.Add(actionsBar);
 
         Grid.SetColumn(cover, 0);
         Grid.SetColumn(infoStack, 1);
@@ -1193,22 +1365,23 @@ public sealed partial class MainWindow : Window
             RenderEmptyMessage(L10n.Get("library_empty"));
     }
 
-    private StackPanel BuildPlayShuffleToolbar(List<TrackDto> tracks)
+    private StackPanel BuildPlayShuffleToolbar(List<TrackDto> tracks, bool compact = false)
     {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = compact ? 6 : 10, Margin = new Thickness(0, 4, 0, 0) };
+        var pad = compact ? new Thickness(10, 6, 10, 6) : new Thickness(16, 8, 16, 8);
 
         var shuffleBtn = new Button
         {
             Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-            Padding = new Thickness(16, 8, 16, 8),
+            Padding = pad,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 8,
+                Spacing = compact ? 6 : 8,
                 Children =
                 {
-                    new FontIcon { Glyph = "\uE8B1", FontSize = 14 },
-                    new TextBlock { Text = L10n.Get("shuffle_play"), VerticalAlignment = VerticalAlignment.Center }
+                    new FontIcon { Glyph = "\uE8B1", FontSize = 13 },
+                    new TextBlock { Text = compact ? L10n.Get("shuffle") : L10n.Get("shuffle_play"), VerticalAlignment = VerticalAlignment.Center }
                 }
             }
         };
@@ -1221,14 +1394,14 @@ public sealed partial class MainWindow : Window
 
         var playAllBtn = new Button
         {
-            Padding = new Thickness(16, 8, 16, 8),
+            Padding = pad,
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 8,
+                Spacing = compact ? 6 : 8,
                 Children =
                 {
-                    new FontIcon { Glyph = "\uE768", FontSize = 14 },
+                    new FontIcon { Glyph = "\uE768", FontSize = 13 },
                     new TextBlock { Text = L10n.Get("play_all"), VerticalAlignment = VerticalAlignment.Center }
                 }
             }
@@ -1854,10 +2027,14 @@ public sealed partial class MainWindow : Window
         };
         if (string.IsNullOrEmpty(track.BrowseId))
         {
-            rowBtn.RightTapped += (s, args) =>
+            rowBtn.ContextRequested += (s, args) =>
             {
                 var flyout = BuildTrackContextFlyout(track, editablePlaylistId);
-                flyout.ShowAt(rowBtn, args.GetPosition(rowBtn));
+                if (args.TryGetPosition(rowBtn, out var pt))
+                    flyout.ShowAt(rowBtn, pt);
+                else
+                    flyout.ShowAt(rowBtn);
+                args.Handled = true;
             };
         }
         rowBtn.Click += (_, _) => onClick();
@@ -1975,6 +2152,7 @@ public sealed partial class MainWindow : Window
                 if (ok && !string.IsNullOrEmpty(_activeCollectionBrowseId))
                 {
                     _libraryCache = null;
+                    ShowToast(L10n.Get("removed_from_playlist"));
                     _ = OpenCollectionAsync(_activeCollectionBrowseId, _activeCollection?.Title ?? "");
                 }
                 else if (!string.IsNullOrEmpty(err))
@@ -2510,6 +2688,9 @@ public sealed partial class MainWindow : Window
 
         TrackTitleText.Text = track.Title;
         TrackArtistText.Text = track.Artist;
+        CompactTitleText.Text = track.Title;
+        CompactArtistText.Text = track.Artist;
+        CompactProgressBar.Value = 0;
         LyricsMiniTitle.Text = track.Title;
         LyricsMiniArtist.Text = track.Artist;
 
@@ -2539,6 +2720,8 @@ public sealed partial class MainWindow : Window
             bmp.UriSource = coverUri;
 
             CoverImage.Source = bmp;
+            CompactCoverImage.Source = bmp;
+            CompactCoverPlaceholder.Visibility = Visibility.Collapsed;
             LyricsMiniCover.Source = bmp;
             CoverPlaceholderIcon.Visibility = Visibility.Collapsed;
 
@@ -2552,6 +2735,8 @@ public sealed partial class MainWindow : Window
         else
         {
             CoverImage.Source = null;
+            CompactCoverImage.Source = null;
+            CompactCoverPlaceholder.Visibility = Visibility.Visible;
             LyricsMiniCover.Source = null;
             CoverPlaceholderIcon.Visibility = Visibility.Visible;
             PlayCoverRevealAnimation();

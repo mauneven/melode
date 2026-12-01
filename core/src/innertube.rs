@@ -473,7 +473,17 @@ pub async fn get_collection(
 
     let mut tracks = Vec::new();
     let mut seen = HashSet::new();
-    collect_tracks_recursive(&data, &mut tracks, &mut seen, &title, &thumbnail_url);
+
+    // Playlists put their actual items inside `musicPlaylistShelfRenderer` — reading ONLY that shelf
+    // prevents YouTube Music's bottom "Suggestions" shelf from polluting the user's own playlist!
+    let playlist_shelf = find_object_by_key(&data, "musicPlaylistShelfRenderer");
+    let mut next_cont = if let Some(shelf) = playlist_shelf {
+        collect_tracks_recursive(shelf, &mut tracks, &mut seen, &title, &thumbnail_url);
+        find_continuation(shelf)
+    } else {
+        collect_tracks_recursive(&data, &mut tracks, &mut seen, &title, &thumbnail_url);
+        None
+    };
 
     // Load up to 2 continuation pages so large playlists (100+ tracks) show cleanly
     let vd = data
@@ -481,7 +491,6 @@ pub async fn get_collection(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut next_cont = find_continuation(&data);
     for _ in 0..2 {
         let Some(cont) = next_cont.take() else { break };
         let enc = urlencoding::encode(&cont);
@@ -502,8 +511,9 @@ pub async fn get_collection(
         let Ok(cdata) = cresp.json::<Value>().await else {
             break;
         };
-        collect_tracks_recursive(&cdata, &mut tracks, &mut seen, &title, &thumbnail_url);
-        next_cont = find_continuation(&cdata);
+        let cont_scope = find_object_by_key(&cdata, "musicPlaylistShelfContinuation").unwrap_or(&cdata);
+        collect_tracks_recursive(cont_scope, &mut tracks, &mut seen, &title, &thumbnail_url);
+        next_cont = find_continuation(cont_scope);
     }
 
     if title.is_empty() {
@@ -1250,6 +1260,31 @@ pub async fn verify_account(
 
 // ==================== RECURSIVE PARSERS ====================
 
+fn find_object_by_key<'a>(val: &'a Value, target_key: &str) -> Option<&'a Value> {
+    match val {
+        Value::Object(map) => {
+            if let Some(found) = map.get(target_key) {
+                return Some(found);
+            }
+            for v in map.values() {
+                if let Some(found) = find_object_by_key(v, target_key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(found) = find_object_by_key(v, target_key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn find_continuation(val: &Value) -> Option<String> {
     match val {
         Value::Object(map) => {
@@ -1711,7 +1746,8 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
     let set_video_id = item
         .pointer("/playlistItemData/playlistSetVideoId")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+        .map(|s| s.to_string())
+        .or_else(|| extract_remove_set_video_id(item));
 
     let cols = item.get("flexColumns").and_then(|v| v.as_array())?;
     let title = cols
@@ -1753,6 +1789,28 @@ fn parse_responsive_item(item: &Value) -> Option<Track> {
         high_res_thumbnail_url,
         is_explicit: has_explicit_badge(item),
     })
+}
+
+fn extract_remove_set_video_id(item: &Value) -> Option<String> {
+    let menu_items = item.pointer("/menu/menuRenderer/items")?.as_array()?;
+    for mi in menu_items {
+        let Some(actions) = mi
+            .pointer("/menuServiceItemRenderer/serviceEndpoint/playlistEditEndpoint/actions")
+            .and_then(|v| v.as_array())
+        else {
+            continue;
+        };
+        for act in actions {
+            if act.get("action").and_then(|v| v.as_str()) == Some("ACTION_REMOVE_VIDEO") {
+                if let Some(svid) = act.get("setVideoId").and_then(|v| v.as_str()) {
+                    if !svid.is_empty() {
+                        return Some(svid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn runs_text(val: Option<&Value>) -> Option<String> {
