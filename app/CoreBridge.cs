@@ -4,6 +4,11 @@ using System.Text.Json.Serialization;
 
 namespace Melos;
 
+public record AppSettingsDto(
+    [property: JsonPropertyName("language")] string Language,
+    [property: JsonPropertyName("audio_quality")] string AudioQuality
+);
+
 public record TrackDto(
     [property: JsonPropertyName("video_id")] string VideoId,
     [property: JsonPropertyName("title")] string Title,
@@ -17,11 +22,30 @@ public record TrackDto(
 )
 {
     public string Subtitle => string.IsNullOrWhiteSpace(Album) ? Artist : $"{Artist} • {Album}";
+    public override string ToString() => $"{Title} — {Artist}";
+}
+
+public record MediaItemDto(
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("video_id")] string VideoId,
+    [property: JsonPropertyName("browse_id")] string BrowseId,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("subtitle")] string Subtitle,
+    [property: JsonPropertyName("artist")] string Artist,
+    [property: JsonPropertyName("duration_secs")] double DurationSecs,
+    [property: JsonPropertyName("duration_text")] string DurationText,
+    [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
+    [property: JsonPropertyName("high_res_thumbnail_url")] string HighResThumbnailUrl,
+    [property: JsonPropertyName("is_explicit")] bool IsExplicit
+)
+{
+    public TrackDto ToTrack() => new(
+        VideoId, Title, Artist, null, DurationSecs, DurationText, ThumbnailUrl, HighResThumbnailUrl, IsExplicit);
 }
 
 public record ShelfDto(
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("tracks")] List<TrackDto> Tracks
+    [property: JsonPropertyName("items")] List<MediaItemDto> Items
 );
 
 public record MoodChipDto(
@@ -36,12 +60,23 @@ public record ExploreDataDto(
     [property: JsonPropertyName("shelves")] List<ShelfDto> Shelves
 );
 
+public record LibraryDataDto(
+    [property: JsonPropertyName("playlists")] List<MediaItemDto> Playlists,
+    [property: JsonPropertyName("albums")] List<MediaItemDto> Albums,
+    [property: JsonPropertyName("liked_tracks")] List<TrackDto> LikedTracks
+);
+
+public record CollectionDetailDto(
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("subtitle")] string Subtitle,
+    [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
+    [property: JsonPropertyName("tracks")] List<TrackDto> Tracks
+);
+
 public record AudioStreamDto(
-    [property: JsonPropertyName("url")] string Url,
     [property: JsonPropertyName("bitrate_kbps")] uint BitrateKbps,
     [property: JsonPropertyName("itag")] uint Itag,
-    [property: JsonPropertyName("duration_secs")] double DurationSecs,
-    [property: JsonPropertyName("has_ads")] bool HasAds
+    [property: JsonPropertyName("duration_secs")] double DurationSecs
 );
 
 public record LyricLineDto(
@@ -68,7 +103,6 @@ public record PlaybackSnapshotDto(
     [property: JsonPropertyName("duration_secs")] double DurationSecs,
     [property: JsonPropertyName("track_ended")] bool TrackEnded,
     [property: JsonPropertyName("bitrate_kbps")] uint BitrateKbps,
-    [property: JsonPropertyName("has_ads")] bool HasAds,
     [property: JsonPropertyName("error")] string? Error
 );
 
@@ -89,6 +123,12 @@ public static class CoreBridge
     private static extern void melos_free_string(IntPtr ptr);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_get_settings();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_set_settings([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_search([MarshalAs(UnmanagedType.LPUTF8Str)] string query, [MarshalAs(UnmanagedType.LPUTF8Str)] string filter);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -102,6 +142,9 @@ public static class CoreBridge
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_get_library();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melos_get_collection([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr melos_play([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId, double durationHint);
@@ -146,21 +189,15 @@ public static class CoreBridge
     private static string ConsumeString(IntPtr ptr)
     {
         if (ptr == IntPtr.Zero) return "{}";
-        try
-        {
-            return Marshal.PtrToStringUTF8(ptr) ?? "{}";
-        }
-        finally
-        {
-            melos_free_string(ptr);
-        }
+        try { return Marshal.PtrToStringUTF8(ptr) ?? "{}"; }
+        finally { melos_free_string(ptr); }
     }
 
     private static (T? Data, string? Error) Unwrap<T>(IntPtr ptr)
     {
         var json = ConsumeString(ptr);
         var env = JsonSerializer.Deserialize<FfiEnvelope<T>>(json);
-        if (env is null) return (default, "Error interno leyendo respuesta de Rust");
+        if (env is null) return (default, "Error interno leyendo respuesta");
         return env.Ok ? (env.Data, null) : (default, env.Error ?? "Error desconocido");
     }
 
@@ -172,10 +209,23 @@ public static class CoreBridge
     public static void SetVolume(float volume) => melos_set_volume(volume);
     public static void SignOut() => melos_sign_out();
 
+    public static AppSettingsDto GetSettings()
+    {
+        var (data, _) = Unwrap<AppSettingsDto>(melos_get_settings());
+        return data ?? new AppSettingsDto("es", "max");
+    }
+
+    public static AppSettingsDto SaveSettings(AppSettingsDto settings)
+    {
+        var json = JsonSerializer.Serialize(settings);
+        var (data, _) = Unwrap<AppSettingsDto>(melos_set_settings(json));
+        return data ?? settings;
+    }
+
     public static PlaybackSnapshotDto GetPlaybackState()
     {
         var (data, _) = Unwrap<PlaybackSnapshotDto>(melos_playback_state());
-        return data ?? new PlaybackSnapshotDto("stopped", 0, 0, false, 0, false, null);
+        return data ?? new PlaybackSnapshotDto("stopped", 0, 0, false, 0, null);
     }
 
     public static AccountInfoDto GetAccount()
@@ -196,8 +246,11 @@ public static class CoreBridge
     public static Task<(List<ShelfDto>? Data, string? Error)> BrowseAsync(string browseId, string @params) =>
         Task.Run(() => Unwrap<List<ShelfDto>>(melos_browse(browseId, @params)));
 
-    public static Task<(List<ShelfDto>? Data, string? Error)> GetLibraryAsync() =>
-        Task.Run(() => Unwrap<List<ShelfDto>>(melos_get_library()));
+    public static Task<(LibraryDataDto? Data, string? Error)> GetLibraryAsync() =>
+        Task.Run(() => Unwrap<LibraryDataDto>(melos_get_library()));
+
+    public static Task<(CollectionDetailDto? Data, string? Error)> GetCollectionAsync(string browseId) =>
+        Task.Run(() => Unwrap<CollectionDetailDto>(melos_get_collection(browseId)));
 
     public static Task<(AudioStreamDto? Data, string? Error)> PlayAsync(string videoId, double durationHint) =>
         Task.Run(() => Unwrap<AudioStreamDto>(melos_play(videoId, durationHint)));

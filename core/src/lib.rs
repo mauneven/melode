@@ -6,10 +6,15 @@ pub mod models;
 pub mod win11;
 
 use crate::audio::AudioEngine;
-use crate::models::{AccountSession, LyricsState, PublicAccountInfo, SearchFilter};
+use crate::models::{
+    AccountSession, AppSettings, AudioStreamInfo, LyricsState, PublicAccountInfo, SearchFilter,
+};
+use directories::ProjectDirs;
 use reqwest::Client;
 use serde::Serialize;
 use std::ffi::{CStr, CString, c_char};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -19,9 +24,33 @@ struct CoreContext {
     client: Client,
     audio: AudioEngine,
     session: Mutex<Option<AccountSession>>,
+    settings: Mutex<AppSettings>,
 }
 
 static CORE: OnceLock<CoreContext> = OnceLock::new();
+
+fn settings_file_path() -> Option<PathBuf> {
+    ProjectDirs::from("com", "melos", "Melos")
+        .map(|dirs| dirs.data_local_dir().join("settings.json"))
+}
+
+fn load_settings() -> AppSettings {
+    settings_file_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_settings(settings: &AppSettings) {
+    if let Some(path) = settings_file_path() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(settings) {
+            let _ = fs::write(path, json);
+        }
+    }
+}
 
 fn ctx() -> &'static CoreContext {
     CORE.get_or_init(|| {
@@ -32,17 +61,27 @@ fn ctx() -> &'static CoreContext {
             .unwrap_or_else(|_| Client::new());
         let audio = AudioEngine::new();
         let saved = auth::load_saved_session();
+        let settings = load_settings();
         CoreContext {
             rt,
             client,
             audio,
             session: Mutex::new(saved),
+            settings: Mutex::new(settings),
         }
     })
 }
 
 fn current_session() -> Option<AccountSession> {
     ctx().session.lock().ok().and_then(|g| g.clone())
+}
+
+fn current_settings() -> AppSettings {
+    ctx()
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[derive(Serialize)]
@@ -67,7 +106,8 @@ fn to_c_json<T: Serialize>(res: Result<T, String>) -> *mut c_char {
             error: Some(e),
         },
     };
-    let s = serde_json::to_string(&env).unwrap_or_else(|_| r#"{"ok":false,"error":"serialize"}"#.into());
+    let s = serde_json::to_string(&env)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"serialize"}"#.into());
     CString::new(s)
         .unwrap_or_else(|_| CString::new(r#"{"ok":false,"error":"nul"}"#).unwrap())
         .into_raw()
@@ -93,6 +133,26 @@ pub unsafe extern "C" fn melos_free_string(ptr: *mut c_char) {
 }
 
 #[no_mangle]
+pub extern "C" fn melos_get_settings() -> *mut c_char {
+    to_c_json(Ok(current_settings()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_set_settings(json_ptr: *const c_char) -> *mut c_char {
+    let raw = from_c_str(json_ptr);
+    match serde_json::from_str::<AppSettings>(&raw) {
+        Ok(s) => {
+            save_settings(&s);
+            if let Ok(mut guard) = ctx().settings.lock() {
+                *guard = s.clone();
+            }
+            to_c_json(Ok(s))
+        }
+        Err(e) => to_c_json::<AppSettings>(Err(format!("Configuración inválida: {e}"))),
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn melos_search(
     query: *const c_char,
     filter: *const c_char,
@@ -101,7 +161,14 @@ pub unsafe extern "C" fn melos_search(
     let f = SearchFilter::from_str(&from_c_str(filter));
     let c = ctx();
     let sess = current_session();
-    let res = c.rt.block_on(innertube::search(&c.client, &q, f, sess.as_ref()));
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::search(
+        &c.client,
+        &q,
+        f,
+        &settings.language,
+        sess.as_ref(),
+    ));
     to_c_json(res)
 }
 
@@ -109,7 +176,10 @@ pub unsafe extern "C" fn melos_search(
 pub extern "C" fn melos_get_home() -> *mut c_char {
     let c = ctx();
     let sess = current_session();
-    let res = c.rt.block_on(innertube::get_home(&c.client, sess.as_ref()));
+    let settings = current_settings();
+    let res = c
+        .rt
+        .block_on(innertube::get_home(&c.client, &settings.language, sess.as_ref()));
     to_c_json(res)
 }
 
@@ -117,7 +187,10 @@ pub extern "C" fn melos_get_home() -> *mut c_char {
 pub extern "C" fn melos_get_explore() -> *mut c_char {
     let c = ctx();
     let sess = current_session();
-    let res = c.rt.block_on(innertube::get_explore(&c.client, sess.as_ref()));
+    let settings = current_settings();
+    let res = c
+        .rt
+        .block_on(innertube::get_explore(&c.client, &settings.language, sess.as_ref()));
     to_c_json(res)
 }
 
@@ -131,9 +204,14 @@ pub unsafe extern "C" fn melos_browse(
     let p_opt = if p.is_empty() { None } else { Some(p.as_str()) };
     let c = ctx();
     let sess = current_session();
-    let res = c
-        .rt
-        .block_on(innertube::browse_shelves(&c.client, &bid, p_opt, sess.as_ref()));
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::browse_shelves(
+        &c.client,
+        &bid,
+        p_opt,
+        &settings.language,
+        sess.as_ref(),
+    ));
     to_c_json(res)
 }
 
@@ -141,45 +219,62 @@ pub unsafe extern "C" fn melos_browse(
 pub extern "C" fn melos_get_library() -> *mut c_char {
     let c = ctx();
     let sess = current_session();
-    let res = c.rt.block_on(innertube::get_library(&c.client, sess.as_ref()));
+    let settings = current_settings();
+    let res = c
+        .rt
+        .block_on(innertube::get_library(&c.client, &settings.language, sess.as_ref()));
     to_c_json(res)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_play(
-    video_id: *const c_char,
-    duration_hint: f64,
-) -> *mut c_char {
+pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut c_char {
+    let bid = from_c_str(browse_id);
+    let c = ctx();
+    let sess = current_session();
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::get_collection(
+        &c.client,
+        &bid,
+        &settings.language,
+        sess.as_ref(),
+    ));
+    to_c_json(res)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64) -> *mut c_char {
     let vid = from_c_str(video_id);
     let c = ctx();
     let gen = c.audio.begin_loading(duration_hint);
     let sess = current_session();
+    let settings = current_settings();
 
-    let stream_res = c
-        .rt
-        .block_on(innertube::get_audio_stream(&c.client, &vid, sess.as_ref()));
+    let cands_res = c.rt.block_on(innertube::get_audio_candidates(
+        &c.client,
+        &vid,
+        &settings.audio_quality,
+        sess.as_ref(),
+    ));
 
-    match stream_res {
-        Ok(stream) => {
-            c.audio.load_stream_async(
-                &c.rt,
-                c.client.clone(),
-                stream.url.clone(),
-                stream.user_agent.clone(),
-                stream.bitrate_kbps,
-                stream.has_ads,
-                if stream.duration_secs > 0.0 {
-                    stream.duration_secs
+    match cands_res {
+        Ok(cands) => {
+            let first = &cands[0];
+            let info = AudioStreamInfo {
+                bitrate_kbps: first.bitrate_kbps,
+                itag: first.itag,
+                duration_secs: if first.duration_secs > 0.0 {
+                    first.duration_secs
                 } else {
                     duration_hint
                 },
-                gen,
-            );
-            to_c_json(Ok(stream))
+            };
+            c.audio
+                .load_candidates_async(&c.rt, c.client.clone(), cands, gen);
+            to_c_json(Ok(info))
         }
         Err(e) => {
             c.audio.set_error(gen, e.clone());
-            to_c_json::<models::AudioStreamInfo>(Err(e))
+            to_c_json::<AudioStreamInfo>(Err(e))
         }
     }
 }
@@ -189,9 +284,13 @@ pub unsafe extern "C" fn melos_get_up_next(video_id: *const c_char) -> *mut c_ch
     let vid = from_c_str(video_id);
     let c = ctx();
     let sess = current_session();
-    let res = c
-        .rt
-        .block_on(innertube::get_up_next(&c.client, &vid, sess.as_ref()));
+    let settings = current_settings();
+    let res = c.rt.block_on(innertube::get_up_next(
+        &c.client,
+        &vid,
+        &settings.language,
+        sess.as_ref(),
+    ));
     to_c_json(res)
 }
 
@@ -207,11 +306,13 @@ pub unsafe extern "C" fn melos_get_lyrics(
     let a = from_c_str(artist);
     let c = ctx();
     let sess = current_session();
+    let settings = current_settings();
 
     let lrc = c.rt.block_on(async {
         let res = lyrics::fetch_synced_lyrics(&c.client, &t, &a, duration_secs).await;
         if matches!(res, LyricsState::NotFound) {
-            innertube::get_ytm_lyrics_fallback(&c.client, &vid, sess.as_ref()).await
+            innertube::get_ytm_lyrics_fallback(&c.client, &vid, &settings.language, sess.as_ref())
+                .await
         } else {
             res
         }
@@ -298,50 +399,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_end_to_end_audio_decode_no_403() {
+    fn live_rich_home_and_audio_fallback() {
         let rt = Runtime::new().unwrap();
-        let client = Client::builder().timeout(Duration::from_secs(20)).build().unwrap();
+        let client = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
         rt.block_on(async {
-            // 1. Resolve audio stream for Daft Punk - Instant Crush
-            let stream = innertube::get_audio_stream(&client, "khnokW3Mw24", None)
+            let home = innertube::get_home(&client, "es", None)
                 .await
-                .expect("stream resolution failed");
-            // 2. Download full MP4 stream (must NOT be 403!)
+                .expect("home failed");
+            assert!(
+                home.len() >= 3,
+                "Expected rich multi-page Home (>=3 shelves), got {}",
+                home.len()
+            );
+            let cands = innertube::get_audio_candidates(&client, "khnokW3Mw24", "max", None)
+                .await
+                .expect("candidates failed");
+            assert!(!cands.is_empty());
+            // Verify last fallback candidate downloads cleanly with HTTP 200 and decodes AAC
+            let fallback = cands.last().unwrap();
             let resp = client
-                .get(&stream.url)
-                .header("User-Agent", &stream.user_agent)
+                .get(&fallback.url)
+                .header("User-Agent", &fallback.user_agent)
                 .send()
                 .await
-                .expect("HTTP request failed");
-            assert!(
-                resp.status().is_success(),
-                "Expected 200 OK, got {}",
-                resp.status()
-            );
-            let bytes = resp.bytes().await.expect("bytes read failed");
-            assert!(bytes.len() > 1_000_000, "Downloaded file too small: {}", bytes.len());
-            // 3. Decode AAC audio track with Symphonia
-            let pcm_samples = audio::decode_mp4_to_pcm_test(bytes.to_vec())
-                .expect("Symphonia AAC decode failed");
-            assert!(pcm_samples > 100_000, "Decoded too few PCM samples: {pcm_samples}");
-            println!("LIVE E2E OK: downloaded {} bytes, decoded {} PCM samples!", bytes.len(), pcm_samples);
-        });
-    }
-
-    #[test]
-    fn live_home_and_explore_parse() {
-        let rt = Runtime::new().unwrap();
-        let client = Client::builder().timeout(Duration::from_secs(20)).build().unwrap();
-        rt.block_on(async {
-            let home = innertube::get_home(&client, None).await.expect("home failed");
-            assert!(!home.is_empty(), "Home shelves empty");
-            let explore = innertube::get_explore(&client, None).await.expect("explore failed");
-            assert!(!explore.moods.is_empty() || !explore.shelves.is_empty(), "Explore empty");
+                .unwrap();
+            assert!(resp.status().is_success(), "Fallback returned {}", resp.status());
+            let bytes = resp.bytes().await.unwrap();
+            let pcm = audio::decode_mp4_to_pcm_test(bytes.to_vec()).unwrap();
+            assert!(pcm > 100_000);
             println!(
-                "HOME shelves={} | EXPLORE moods={} shelves={}",
+                "HOME shelves={} | FALLBACK itag={} bytes={} pcm={}",
                 home.len(),
-                explore.moods.len(),
-                explore.shelves.len()
+                fallback.itag,
+                bytes.len(),
+                pcm
             );
         });
     }

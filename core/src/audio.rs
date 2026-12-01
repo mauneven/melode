@@ -1,4 +1,4 @@
-use crate::models::PlaybackSnapshot;
+use crate::models::{AudioStreamCandidate, PlaybackSnapshot};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use reqwest::Client;
@@ -23,7 +23,6 @@ struct PcmBuffer {
 struct MetaStatus {
     status: String,
     bitrate_kbps: u32,
-    has_ads: bool,
     error: Option<String>,
 }
 
@@ -39,7 +38,6 @@ pub struct AudioEngine {
     _stream: Option<Stream>,
 }
 
-// Safe because Stream is held for lifetime of static engine and never accessed concurrently across threads
 unsafe impl Send for AudioEngine {}
 unsafe impl Sync for AudioEngine {}
 
@@ -67,7 +65,6 @@ impl AudioEngine {
                 meta: Arc::new(Mutex::new(MetaStatus {
                     status: "stopped".into(),
                     bitrate_kbps: 0,
-                    has_ads: false,
                     error: None,
                 })),
                 is_playing,
@@ -83,7 +80,6 @@ impl AudioEngine {
                 meta: Arc::new(Mutex::new(MetaStatus {
                     status: "error".into(),
                     bitrate_kbps: 0,
-                    has_ads: false,
                     error: Some(err),
                 })),
                 is_playing,
@@ -127,28 +123,17 @@ impl AudioEngine {
         }
     }
 
-    pub fn load_stream_async(
+    /// Tries each candidate stream in priority order (e.g. Premium 256k -> 128k -> guaranteed ANDROID itag 18).
+    /// If any adaptive stream returns 403, silently falls back to the next working candidate!
+    pub fn load_candidates_async(
         &self,
         rt: &tokio::runtime::Runtime,
         client: Client,
-        url: String,
-        user_agent: String,
-        bitrate_kbps: u32,
-        has_ads: bool,
-        duration_hint: f64,
+        candidates: Vec<AudioStreamCandidate>,
         gen: u64,
     ) {
         if self.generation.load(Ordering::SeqCst) != gen {
             return;
-        }
-        if duration_hint > 0.0 {
-            self.duration_ms
-                .store((duration_hint * 1000.0) as u64, Ordering::SeqCst);
-        }
-        if let Ok(mut m) = self.meta.lock() {
-            m.bitrate_kbps = bitrate_kbps;
-            m.has_ads = has_ads;
-            m.error = None;
         }
 
         let pcm = self.pcm.clone();
@@ -159,25 +144,37 @@ impl AudioEngine {
         let target_rate = self.output_sample_rate;
 
         rt.spawn(async move {
-            let res: Result<(), String> = async {
-                let resp = client
-                    .get(&url)
-                    .header("User-Agent", &user_agent)
-                    .send()
-                    .await
-                    .map_err(|e| format!("Error descargando audio: {e}"))?;
+            let mut last_err = "No se pudo reproducir el audio".to_string();
 
-                if !resp.status().is_success() {
-                    return Err(format!("El stream devolvió HTTP {}", resp.status()));
+            for cand in candidates {
+                if generation.load(Ordering::SeqCst) != gen {
+                    return;
                 }
 
-                let bytes = resp
-                    .bytes()
-                    .await
-                    .map_err(|e| format!("Error leyendo audio: {e}"))?;
+                let downloaded = download_candidate(&client, &cand, gen, &generation).await;
+                let bytes = match downloaded {
+                    Ok(b) if b.len() > 8192 => b,
+                    Ok(_) => {
+                        last_err = "Stream vacío".into();
+                        continue;
+                    }
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                };
 
                 if generation.load(Ordering::SeqCst) != gen {
-                    return Ok(());
+                    return;
+                }
+
+                if cand.duration_secs > 0.0 {
+                    duration_ms
+                        .store((cand.duration_secs * 1000.0) as u64, Ordering::Relaxed);
+                }
+                if let Ok(mut m) = meta.lock() {
+                    m.bitrate_kbps = cand.bitrate_kbps;
+                    m.error = None;
                 }
 
                 let pcm_c = pcm.clone();
@@ -186,9 +183,9 @@ impl AudioEngine {
                 let gen_c = generation.clone();
                 let dur_c = duration_ms.clone();
 
-                tokio::task::spawn_blocking(move || {
+                let decode_res = tokio::task::spawn_blocking(move || {
                     decode_mp4_audio_track(
-                        bytes.to_vec(),
+                        bytes,
                         target_rate,
                         gen,
                         gen_c,
@@ -198,20 +195,31 @@ impl AudioEngine {
                         dur_c,
                     )
                 })
-                .await
-                .map_err(|e| format!("Error en hilo de decodificación: {e}"))??;
+                .await;
 
-                Ok(())
-            }
-            .await;
-
-            if let Err(err) = res {
-                if generation.load(Ordering::SeqCst) == gen {
-                    is_playing.store(false, Ordering::SeqCst);
-                    if let Ok(mut m) = meta.lock() {
-                        m.status = "error".into();
-                        m.error = Some(err);
+                match decode_res {
+                    Ok(Ok(())) => return, // Success!
+                    Ok(Err(e)) => {
+                        last_err = e;
+                        // Clear partial buffer before trying next candidate
+                        if let Ok(mut buf) = pcm.lock() {
+                            buf.samples.clear();
+                            buf.cursor = 0;
+                            buf.decode_finished = false;
+                        }
                     }
+                    Err(e) => {
+                        last_err = format!("Error decodificando: {e}");
+                    }
+                }
+            }
+
+            // All candidates failed
+            if generation.load(Ordering::SeqCst) == gen {
+                is_playing.store(false, Ordering::SeqCst);
+                if let Ok(mut m) = meta.lock() {
+                    m.status = "error".into();
+                    m.error = Some(last_err);
                 }
             }
         });
@@ -294,7 +302,6 @@ impl AudioEngine {
             .unwrap_or(MetaStatus {
                 status: "stopped".into(),
                 bitrate_kbps: 0,
-                has_ads: false,
                 error: None,
             });
 
@@ -304,10 +311,73 @@ impl AudioEngine {
             duration_secs,
             track_ended,
             bitrate_kbps: m.bitrate_kbps,
-            has_ads: m.has_ads,
             error: m.error,
         }
     }
+}
+
+async fn download_candidate(
+    client: &Client,
+    cand: &AudioStreamCandidate,
+    gen: u64,
+    generation: &Arc<AtomicU64>,
+) -> Result<Vec<u8>, String> {
+    if cand.prefer_chunked {
+        if let Some(total) = cand.content_length {
+            if total > 0 && total < 80_000_000 {
+                let chunk_size: u64 = 524_288; // 512 KB chunks
+                let mut out = Vec::with_capacity(total as usize);
+                let mut start: u64 = 0;
+                while start < total {
+                    if generation.load(Ordering::SeqCst) != gen {
+                        return Err("cancelled".into());
+                    }
+                    let end = (start + chunk_size - 1).min(total - 1);
+                    let mut req = client
+                        .get(&cand.url)
+                        .header("User-Agent", &cand.user_agent)
+                        .header("Range", format!("bytes={start}-{end}"));
+                    if let Some(ref c) = cand.cookie {
+                        req = req.header("Cookie", c);
+                    }
+                    if let Some(ref o) = cand.origin {
+                        req = req.header("Origin", o).header("Referer", format!("{o}/"));
+                    }
+                    let resp = req.send().await.map_err(|e| format!("Red: {e}"))?;
+                    if !resp.status().is_success() {
+                        return Err(format!("HTTP {}", resp.status()));
+                    }
+                    let chunk = resp.bytes().await.map_err(|e| format!("Bytes: {e}"))?;
+                    out.extend_from_slice(&chunk);
+                    start = end + 1;
+                }
+                return Ok(out);
+            }
+        }
+    }
+
+    let mut req = client
+        .get(&cand.url)
+        .header("User-Agent", &cand.user_agent);
+    if let Some(ref c) = cand.cookie {
+        req = req.header("Cookie", c);
+    }
+    if let Some(ref o) = cand.origin {
+        req = req.header("Origin", o).header("Referer", format!("{o}/"));
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Error descargando audio: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Error leyendo stream: {e}"))?;
+    Ok(bytes.to_vec())
 }
 
 pub fn decode_mp4_to_pcm_test(data: Vec<u8>) -> Result<usize, String> {
@@ -326,8 +396,7 @@ pub fn decode_mp4_to_pcm_test(data: Vec<u8>) -> Result<usize, String> {
         .map_err(|e| format!("probe err: {e}"))?;
 
     let mut format = probed.format;
-    let track = find_audio_track(format.tracks())
-        .ok_or("No audio track found in MP4")?;
+    let track = find_audio_track(format.tracks()).ok_or("No audio track found in MP4")?;
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
 
@@ -338,13 +407,16 @@ pub fn decode_mp4_to_pcm_test(data: Vec<u8>) -> Result<usize, String> {
     let mut decoded_samples = 0usize;
     let mut sb: Option<SampleBuffer<f32>> = None;
     for _ in 0..400 {
-        let Ok(packet) = format.next_packet() else { break };
+        let Ok(packet) = format.next_packet() else {
+            break;
+        };
         if packet.track_id() != track_id {
             continue;
         }
         if let Ok(decoded) = decoder.decode(&packet) {
             let spec = *decoded.spec();
-            let buf = sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+            let buf =
+                sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
             buf.copy_interleaved_ref(decoded);
             decoded_samples += buf.samples().len();
         }
@@ -355,14 +427,13 @@ pub fn decode_mp4_to_pcm_test(data: Vec<u8>) -> Result<usize, String> {
 fn find_audio_track(
     tracks: &[symphonia::core::formats::Track],
 ) -> Option<&symphonia::core::formats::Track> {
-    // Explicitly pick AAC audio track first (critical for MP4 containers that also contain an H.264 video track!)
     tracks
         .iter()
         .find(|t| t.codec_params.codec == CODEC_TYPE_AAC)
         .or_else(|| {
-            tracks.iter().find(|t| {
-                t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.channels.is_some()
-            })
+            tracks
+                .iter()
+                .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.channels.is_some())
         })
         .or_else(|| tracks.iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL))
 }
@@ -393,8 +464,8 @@ fn decode_mp4_audio_track(
         .map_err(|e| format!("No se pudo leer el audio: {e}"))?;
 
     let mut format = probed.format;
-    let track = find_audio_track(format.tracks())
-        .ok_or("No se encontró pista de audio AAC en el stream")?;
+    let track =
+        find_audio_track(format.tracks()).ok_or("No se encontró pista de audio AAC en el stream")?;
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
 

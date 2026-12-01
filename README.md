@@ -2,15 +2,17 @@
 
 A fast, lightweight, genuinely native **Windows 11** YouTube Music client built with **WinUI 3 (Windows App SDK)** + a **100% Rust core engine** (`melos_core.dll`).
 
-## Architecture
-- **`app/` — Official Microsoft WinUI 3 Native Windows 11 UI**:
-  - Real `MicaBackdrop` (Mica Alt) and seamless integrated tall Windows 11 titlebar (`ExtendsContentIntoTitleBar`).
-  - Authentic Windows 11 Fluent controls (`AutoSuggestBox`, `SelectorBar`, `PersonPicture`, `Slider`, `Segoe UI Variable`, `Segoe Fluent Icons`).
-  - Automatic Google / YouTube Music Sign-In via embedded native `WebView2` dialog (captures session cookies automatically and closes — zero manual setup).
-  - Native Windows 11 System Media Transport Controls (`SMTC`) for media keys, volume flyout, and lock screen.
-- **`core/` — 100% Rust Engine (`melos_core.dll`)**:
-  - Pure Rust AAC/MP4 decoding (`symphonia`) + direct WASAPI output (`cpal`).
-  - Native YouTube Music InnerTube API client (Search, Home recommendations, Explore moods/genres/charts, Library, Up Next Radio).
+## Highlights
+- **Official Microsoft WinUI 3 Native UI (`app/`)**:
+  - Real `MicaBackdrop` (Mica Alt), seamless integrated Windows 11 titlebar, and flush Windows 11 Media Player-inspired sidebar rail.
+  - Authentic Fluent controls (`AutoSuggestBox` with instant click-to-play song suggestions, `SelectorBar`, `PersonPicture`, `Slider`, `MenuFlyout`, `Segoe UI Variable`, `Segoe Fluent Icons`).
+  - Smooth GPU track-change animations and native Windows 11 System Media Transport Controls (`SMTC`).
+  - **Multi-language**: Español, English, and Português (zero mixed-language UI, synced with YouTube Music results).
+  - **Automatic Google Sign-In**: Integrated native `WebView2` login dialog that captures session cookies automatically and closes.
+  - **Settings**: Audio quality selector (up to 256 kbps AAC for Premium accounts) and language switcher.
+- **100% Rust Core Engine (`core/` → `melos_core.dll`)**:
+  - Pure Rust AAC/MP4 decoding (`symphonia`) + direct WASAPI output (`cpal`) with multi-tier stream fallback.
+  - Native YouTube Music InnerTube API client: multi-page Home recommendations, Explore (moods, genres, charts, new releases), personal Library (Playlists, Albums, Liked Songs), Collection views, and Up Next Radio.
   - Real-time synced animated lyrics (`LRCLIB` + YouTube Music fallback).
   - Local Windows DPAPI (`CryptProtectData`) encrypted session storage.
 

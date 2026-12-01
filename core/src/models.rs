@@ -28,6 +28,23 @@ impl SearchFilter {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    /// "es" | "en" | "pt"
+    pub language: String,
+    /// "max" | "high" | "normal" | "low"
+    pub audio_quality: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: "es".into(),
+            audio_quality: "max".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Track {
     pub video_id: String,
@@ -41,10 +58,49 @@ pub struct Track {
     pub is_explicit: bool,
 }
 
+/// Unified item for carousels, library grids, and browse pages (playable track OR browsable playlist/album).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MediaItem {
+    /// "track" | "playlist" | "album"
+    pub kind: String,
+    pub video_id: String,
+    pub browse_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub artist: String,
+    pub duration_secs: f64,
+    pub duration_text: String,
+    pub thumbnail_url: String,
+    pub high_res_thumbnail_url: String,
+    pub is_explicit: bool,
+}
+
+impl MediaItem {
+    pub fn from_track(t: Track) -> Self {
+        let subtitle = match &t.album {
+            Some(a) if !a.is_empty() => format!("{} • {}", t.artist, a),
+            _ => t.artist.clone(),
+        };
+        Self {
+            kind: "track".into(),
+            video_id: t.video_id,
+            browse_id: String::new(),
+            title: t.title,
+            subtitle,
+            artist: t.artist,
+            duration_secs: t.duration_secs,
+            duration_text: t.duration_text,
+            thumbnail_url: t.thumbnail_url,
+            high_res_thumbnail_url: t.high_res_thumbnail_url,
+            is_explicit: t.is_explicit,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shelf {
     pub title: String,
-    pub tracks: Vec<Track>,
+    pub items: Vec<MediaItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,13 +118,38 @@ pub struct ExploreData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AudioStreamInfo {
+pub struct LibraryData {
+    pub playlists: Vec<MediaItem>,
+    pub albums: Vec<MediaItem>,
+    pub liked_tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionDetail {
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioStreamCandidate {
     pub url: String,
     pub user_agent: String,
+    pub cookie: Option<String>,
+    pub origin: Option<String>,
     pub bitrate_kbps: u32,
     pub itag: u32,
     pub duration_secs: f64,
-    pub has_ads: bool,
+    pub content_length: Option<u64>,
+    pub prefer_chunked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioStreamInfo {
+    pub bitrate_kbps: u32,
+    pub itag: u32,
+    pub duration_secs: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -128,12 +209,11 @@ impl From<Option<&AccountSession>> for PublicAccountInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackSnapshot {
-    pub status: String, // "stopped" | "loading" | "playing" | "paused" | "error"
+    pub status: String,
     pub position_secs: f64,
     pub duration_secs: f64,
     pub track_ended: bool,
     pub bitrate_kbps: u32,
-    pub has_ads: bool,
     pub error: Option<String>,
 }
 
