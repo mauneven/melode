@@ -6,6 +6,8 @@ Cargo.lock
 # .NET / WinUI 3
 /app/bin
 /app/obj
+/tests/bin
+/tests/obj
 *.user
 *.suo
 *.pdb

@@ -507,28 +507,98 @@ pub extern "C" fn melos_get_session_cookies() -> *mut c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{AppSettings, LyricsState, SearchFilter, parse_duration_text};
 
     #[test]
-    fn live_rich_home_and_audio_fallback() {
+    fn unit_duration_and_settings_defaults() {
+        assert_eq!(parse_duration_text("3:45"), 225.0);
+        assert_eq!(parse_duration_text("1:02:03"), 3723.0);
+        assert_eq!(parse_duration_text("invalid"), 0.0);
+
+        let def = AppSettings::default();
+        assert_eq!(def.language, "es");
+        assert_eq!(def.audio_quality, "max");
+        assert_eq!(def.sidebar_width, 392.0);
+
+        // Old settings.json without sidebar_width deserializes cleanly with default 392.0
+        let legacy: AppSettings =
+            serde_json::from_str(r#"{"language":"en","audio_quality":"high"}"#).unwrap();
+        assert_eq!(legacy.language, "en");
+        assert_eq!(legacy.audio_quality, "high");
+        assert_eq!(legacy.sidebar_width, 392.0);
+    }
+
+    #[test]
+    fn unit_auth_cookie_and_sapisidhash() {
+        let (cookie, sapisid) = auth::parse_cookie_header(
+            "SID=abc; __Secure-3PAPISID=tok123/xyz; PREF=f6=40000000",
+        )
+        .unwrap();
+        assert!(cookie.contains("SID=abc"));
+        assert_eq!(sapisid, "tok123/xyz");
+
+        let hash = auth::compute_sapisidhash(&sapisid);
+        assert!(hash.starts_with("SAPISIDHASH "));
+        assert_eq!(hash.split('_').count(), 2);
+
+        assert!(auth::parse_cookie_header("SID=only_no_sapisid").is_err());
+    }
+
+    #[test]
+    fn unit_lrc_synced_lyrics_parsing() {
+        let raw = "[00:10.50] First line\n[00:25.00][01:02.25] Chorus\n[00:40.00] Second verse";
+        let lines = lyrics::parse_lrc(raw);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].text, "First line");
+        assert_eq!(lines[1].text, "Chorus");
+        assert_eq!(lines[2].text, "Second verse");
+        assert_eq!(lines[3].text, "Chorus");
+        assert!((lines[3].time_secs - 62.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_search_home_explore_lyrics_and_audio_decode() {
         let rt = Runtime::new().unwrap();
         let client = Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap();
         rt.block_on(async {
+            // 1. Live Search
+            let results = innertube::search(&client, "Daft Punk Instant Crush", SearchFilter::Songs, "es", None)
+                .await
+                .expect("search failed");
+            assert!(!results.is_empty(), "Search returned 0 tracks");
+
+            // 2. Live multi-page Home (>= 4 shelves)
             let home = innertube::get_home(&client, "es", None)
                 .await
                 .expect("home failed");
             assert!(
-                home.len() >= 3,
-                "Expected rich multi-page Home (>=3 shelves), got {}",
+                home.len() >= 4,
+                "Expected rich multi-page Home (>=4 shelves), got {}",
                 home.len()
             );
+
+            // 3. Live Explore (moods + shelves)
+            let explore = innertube::get_explore(&client, "es", None)
+                .await
+                .expect("explore failed");
+            assert!(!explore.moods.is_empty(), "Explore moods empty");
+            assert!(!explore.shelves.is_empty(), "Explore shelves empty");
+
+            // 4. Live Synced Lyrics (LRCLIB)
+            let lrc = lyrics::fetch_synced_lyrics(&client, "Instant Crush", "Daft Punk", 337.0).await;
+            match lrc {
+                LyricsState::Synced(lines) => assert!(lines.len() > 20, "Too few synced lines"),
+                other => panic!("Expected synced lyrics for Instant Crush, got {other:?}"),
+            }
+
+            // 5. Live Audio stream resolution & full Symphonia AAC decode (ZERO 403!)
             let cands = innertube::get_audio_candidates(&client, "khnokW3Mw24", "max", None)
                 .await
                 .expect("candidates failed");
             assert!(!cands.is_empty());
-            // Verify last fallback candidate downloads cleanly with HTTP 200 and decodes AAC
             let fallback = cands.last().unwrap();
             let resp = client
                 .get(&fallback.url)
@@ -541,10 +611,11 @@ mod tests {
             let pcm = audio::decode_mp4_to_pcm_test(bytes.to_vec()).unwrap();
             assert!(pcm > 100_000);
             println!(
-                "HOME shelves={} | FALLBACK itag={} bytes={} pcm={}",
+                "ALL LIVE RUST CHECKS OK: search={} home_shelves={} explore_moods={} explore_shelves={} pcm={}",
+                results.len(),
                 home.len(),
-                fallback.itag,
-                bytes.len(),
+                explore.moods.len(),
+                explore.shelves.len(),
                 pcm
             );
         });

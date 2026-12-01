@@ -12,17 +12,6 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- Off-canvas WebView2 host for Premium 256 kbps audio (Visible so Chromium never suspends audio, off-canvas & non-hit-testable so it never steals mouse/scroll) -->
-        <WebView2 x:Name="PremiumAudioHost"
-                  Grid.Column="0"
-                  Width="2"
-                  Height="2"
-                  Margin="-200,-200,0,0"
-                  Opacity="0"
-                  IsHitTestVisible="False"
-                  HorizontalAlignment="Left"
-                  VerticalAlignment="Top" />
-
         <!-- ==================== LEFT SIDEBAR BAR (Resizable Windows 11 Rail) ==================== -->
         <Grid Grid.Column="0" Background="Transparent" Padding="14,0,8,12">
             <Grid.RowDefinitions>

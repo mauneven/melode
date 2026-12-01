@@ -46,12 +46,13 @@ public sealed partial class MainWindow : Window
     private double _resizeStartX;
     private double _resizeStartWidth;
 
-    // Premium 256 kbps WebView2 audio host state
+    // Dedicated off-screen Premium 256 kbps audio window (zero overlap/interference with MainWindow!)
+    private PremiumAudioWindow? _premiumWindow;
     private bool _usePremiumWebAudio;
-    private bool _premiumWebViewReady;
     private bool _premiumPollBusy;
     private bool _premiumEndedHandled;
     private string? _premiumActiveVideoId;
+    private string _lastLoggedAfmt = string.Empty;
 
     // Instant live search debounce
     private CancellationTokenSource? _suggestCts;
@@ -81,14 +82,6 @@ public sealed partial class MainWindow : Window
         Border AccentBar,
         TextBlock Text,
         ScaleTransform Scale);
-
-    private sealed record WebAudioStateDto(
-        [property: JsonPropertyName("status")] string Status,
-        [property: JsonPropertyName("pos")] double Pos,
-        [property: JsonPropertyName("dur")] double Dur,
-        [property: JsonPropertyName("ended")] bool Ended,
-        [property: JsonPropertyName("quality")] string Quality
-    );
 
     // Native Windows 11 SMTC
     private SystemMediaTransportControls? _smtc;
@@ -175,6 +168,7 @@ public sealed partial class MainWindow : Window
         {
             _pollTimer.Stop();
             CoreBridge.Stop();
+            try { _premiumWindow?.Close(); } catch { }
         };
     }
 
@@ -284,150 +278,25 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ==================== PREMIUM 256 KBPS AUDIO ENGINE (Official YouTube Music Stream) ====================
+    // ==================== PREMIUM 256 KBPS AUDIO ENGINE (Dedicated Off-Screen Window) ====================
     private bool ShouldUsePremiumMaxAudio() =>
-        _account.SignedIn && _settings.AudioQuality == "max";
+        AudioQualityHelper.ShouldUsePremiumMaxAudio(_account.SignedIn, _settings.AudioQuality);
 
-    private async Task<bool> EnsurePremiumWebAudioReadyAsync()
+    private PremiumAudioWindow GetOrCreatePremiumWindow()
     {
-        if (_premiumWebViewReady && PremiumAudioHost.CoreWebView2 is not null)
-            return true;
-
-        try
-        {
-            var env = await WebViewEnv.GetSharedEnvironmentAsync();
-            await PremiumAudioHost.EnsureCoreWebView2Async(env);
-            var core = PremiumAudioHost.CoreWebView2;
-            if (core is null) return false;
-
-            // 1. NEVER allow "Leave site?" or any script dialog to appear!
-            core.Settings.AreDefaultScriptDialogsEnabled = false;
-            core.Settings.AreDevToolsEnabled = false;
-            core.ScriptDialogOpening += (_, args) =>
-            {
-                try { args.Accept(); } catch { }
-            };
-
-            // Keep PremiumAudioHost Visible (at off-canvas Margin -200,-200) so WinUI 3 NEVER suspends audio playback!
-
-            // Sync saved DPAPI session cookies into WebView2 so existing logins immediately get Premium 256 kbps
-            var savedCookieHeader = CoreBridge.GetSessionCookies();
-            if (!string.IsNullOrWhiteSpace(savedCookieHeader))
-            {
-                var existing = await core.CookieManager.GetCookiesAsync("https://music.youtube.com");
-                bool hasAuth = existing.Any(c => c.Name == "__Secure-3PAPISID" || c.Name == "SAPISID");
-                if (!hasAuth)
-                {
-                    foreach (var part in savedCookieHeader.Split(';'))
-                    {
-                        var eq = part.IndexOf('=');
-                        if (eq <= 0) continue;
-                        var name = part[..eq].Trim();
-                        var val = part[(eq + 1)..].Trim();
-                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(val)) continue;
-                        try
-                        {
-                            var ck = core.CookieManager.CreateCookie(name, val, ".youtube.com", "/");
-                            ck.IsSecure = true;
-                            core.CookieManager.AddOrUpdateCookie(ck);
-                        }
-                        catch { }
-                    }
-                }
-            }
-
-            // Inject beforeunload blocker + high-quality preference + lightweight audio state bridge
-            await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
-                try {
-                    const origAdd = Window.prototype.addEventListener;
-                    Window.prototype.addEventListener = function(type, listener, options) {
-                        if (type === 'beforeunload') return;
-                        return origAdd.call(this, type, listener, options);
-                    };
-                    Object.defineProperty(window, 'onbeforeunload', { set: function(){}, get: function(){ return null; }, configurable: true });
-                    localStorage.setItem('yt-player-quality', JSON.stringify({ data: 'hd1080', expiration: Date.now() + 31536000000, creation: Date.now() }));
-                    localStorage.setItem('ytm-audio-quality', 'HIGH');
-                } catch {}
-                window.__melosState = function() {
-                    const v = document.querySelector('video');
-                    if (!v) return JSON.stringify({ status: 'loading', pos: 0, dur: 0, ended: false, quality: '' });
-                    let q = '';
-                    try {
-                        const entries = performance.getEntriesByType('resource');
-                        for (let i = entries.length - 1; i >= 0; i--) {
-                            const n = entries[i].name || '';
-                            if (n.includes('videoplayback') && n.includes('mime=audio')) {
-                                const m = n.match(/[?&]itag=(\d+)/);
-                                if (m) {
-                                    const tag = m[1];
-                                    if (tag === '774') q = 'Opus 256 kbps';
-                                    else if (tag === '141') q = 'AAC 256 kbps';
-                                    else if (tag === '251') q = 'Opus 160 kbps';
-                                    else if (tag === '140') q = 'AAC 128 kbps';
-                                    else if (tag === '250') q = 'Opus 70 kbps';
-                                    else if (tag === '139') q = 'AAC 48 kbps';
-                                    else q = 'Premium HQ';
-                                    break;
-                                }
-                            }
-                        }
-                    } catch {}
-                    const dur = isFinite(v.duration) ? v.duration : 0;
-                    const pos = isFinite(v.currentTime) ? v.currentTime : 0;
-                    const ended = !!v.ended || (dur > 5 && pos >= dur - 0.35);
-                    if (ended && !v.paused) { try { v.pause(); } catch {} }
-                    const status = ended ? 'ended' : (v.paused ? (dur > 0 ? 'paused' : 'loading') : 'playing');
-                    return JSON.stringify({ status, pos, dur, ended, quality: q });
-                };
-            ");
-
-            core.NavigationCompleted += async (_, _) =>
-            {
-                await SyncPremiumAudioVolumeAsync();
-                // Ensure playback starts cleanly on the target watch page
-                await ExecPremiumJsAsync(@"
-                    const tryPlay = () => {
-                        const v = document.querySelector('video');
-                        if (v) {
-                            v.muted = " + (_isMuted ? "true" : "false") + @";
-                            v.volume = " + (_volume / 100.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + @";
-                            if (v.paused && !v.ended) v.play().catch(()=>{});
-                        }
-                    };
-                    tryPlay();
-                    setTimeout(tryPlay, 450);
-                    setTimeout(tryPlay, 1200);
-                ");
-            };
-
-            _premiumWebViewReady = true;
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
+        _premiumWindow ??= new PremiumAudioWindow();
+        return _premiumWindow;
     }
 
-    private async Task ExecPremiumJsAsync(string script)
-    {
-        if (!_premiumWebViewReady || PremiumAudioHost.CoreWebView2 is null) return;
-        try { await PremiumAudioHost.CoreWebView2.ExecuteScriptAsync(script); } catch { }
-    }
-
-    private Task SyncPremiumAudioVolumeAsync()
-    {
-        var vol = (_volume / 100.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
-        var muted = _isMuted ? "true" : "false";
-        return ExecPremiumJsAsync($"(() => {{ const v = document.querySelector('video'); if (v) {{ v.volume = {vol}; v.muted = {muted}; }} }})()");
-    }
+    private Task SyncPremiumAudioVolumeAsync() =>
+        _premiumWindow is not null ? _premiumWindow.ApplyVolumeAsync(_volume, _isMuted) : Task.CompletedTask;
 
     private async Task StopPremiumWebAudioAsync()
     {
         _premiumActiveVideoId = null;
-        if (_premiumWebViewReady && PremiumAudioHost.CoreWebView2 is not null)
+        if (_premiumWindow is not null)
         {
-            await ExecPremiumJsAsync("(() => { const v = document.querySelector('video'); if (v) { v.pause(); v.src = ''; } })()");
+            await _premiumWindow.StopAsync();
         }
     }
 
@@ -621,57 +490,58 @@ public sealed partial class MainWindow : Window
     // ==================== 30 FPS POLL (RUST WASAPI OR PREMIUM 256 KBPS HOST) ====================
     private async void PollTimer_Tick(object? sender, object e)
     {
-        if (_usePremiumWebAudio && _premiumActiveVideoId is not null)
+        if (_usePremiumWebAudio && _premiumActiveVideoId is not null && _premiumWindow is not null)
         {
-            if (_premiumPollBusy || !_premiumWebViewReady || PremiumAudioHost.CoreWebView2 is null)
-                return;
+            if (_premiumPollBusy) return;
             _premiumPollBusy = true;
             try
             {
-                var raw = await PremiumAudioHost.CoreWebView2.ExecuteScriptAsync("window.__melosState ? window.__melosState() : ''");
-                var unescaped = JsonSerializer.Deserialize<string>(raw);
-                if (!string.IsNullOrEmpty(unescaped))
+                var st = await _premiumWindow.PollStateAsync();
+                if (st is not null)
                 {
-                    var st = JsonSerializer.Deserialize<WebAudioStateDto>(unescaped);
-                    if (st is not null)
+                    var qualityLabel = AudioQualityHelper.ParseAudioFormatLabel(st.Afmt);
+                    if (!string.IsNullOrEmpty(st.Afmt) && st.Afmt != _lastLoggedAfmt)
                     {
-                        var mappedStatus = st.Ended ? "paused" : st.Status;
-                        if (mappedStatus != _playbackStatus)
-                        {
-                            _playbackStatus = mappedStatus;
-                            UpdateTransportUi(mappedStatus, st.Quality, null);
-                            UpdateSmtcStatus(_playbackStatus);
-                        }
-                        else if (!string.IsNullOrEmpty(st.Quality) && QualityPillText.Text != st.Quality)
-                        {
-                            QualityPillText.Text = st.Quality;
-                            QualityPill.Visibility = Visibility.Visible;
-                        }
+                        _lastLoggedAfmt = st.Afmt;
+                        AudioQualityHelper.LogDiagnostic($"Active Premium stream afmt='{st.Afmt}' => '{qualityLabel}'");
+                    }
 
-                        if (st.Dur > 0.5)
-                        {
-                            _durationSecs = st.Dur;
-                            if (!_isDraggingSeek)
-                            {
-                                SeekSlider.Maximum = _durationSecs;
-                                TotalTimeText.Text = FormatTime(_durationSecs);
-                            }
-                        }
+                    var mappedStatus = st.Ended ? "paused" : st.Status;
+                    if (mappedStatus != _playbackStatus)
+                    {
+                        _playbackStatus = mappedStatus;
+                        UpdateTransportUi(mappedStatus, qualityLabel, null);
+                        UpdateSmtcStatus(_playbackStatus);
+                    }
+                    else if (!string.IsNullOrEmpty(qualityLabel) && QualityPillText.Text != qualityLabel)
+                    {
+                        QualityPillText.Text = qualityLabel;
+                        QualityPill.Visibility = Visibility.Visible;
+                    }
 
-                        if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
+                    if (st.Dur > 0.5)
+                    {
+                        _durationSecs = st.Dur;
+                        if (!_isDraggingSeek)
                         {
-                            SeekSlider.Value = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
-                            CurrentTimeText.Text = FormatTime(st.Pos);
+                            SeekSlider.Maximum = _durationSecs;
+                            TotalTimeText.Text = FormatTime(_durationSecs);
                         }
+                    }
 
-                        if (_syncedLines.Count > 0 && !_isDraggingSeek)
-                            UpdateActiveLyricLine(st.Pos);
+                    if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
+                    {
+                        SeekSlider.Value = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
+                        CurrentTimeText.Text = FormatTime(st.Pos);
+                    }
 
-                        if (st.Ended && !_premiumEndedHandled)
-                        {
-                            _premiumEndedHandled = true;
-                            HandleTrackEnded();
-                        }
+                    if (_syncedLines.Count > 0 && !_isDraggingSeek)
+                        UpdateActiveLyricLine(st.Pos);
+
+                    if (st.Ended && !_premiumEndedHandled)
+                    {
+                        _premiumEndedHandled = true;
+                        HandleTrackEnded();
                     }
                 }
             }
@@ -2284,7 +2154,7 @@ public sealed partial class MainWindow : Window
         var lyricsTask = LoadLyricsForTrackAsync(track);
         Task<List<TrackDto>>? upNextTask = resetQueue ? CoreBridge.GetUpNextAsync(track.VideoId) : null;
 
-        // Route playback: Signed-in + Maximum quality -> Official 256 kbps Premium WebView2 host!
+        // Route playback: Signed-in + Maximum quality -> Dedicated off-screen 480x360 PremiumAudioWindow (movie_player 256 kbps)!
         // Otherwise -> 100% Native Pure Rust WASAPI engine!
         if (ShouldUsePremiumMaxAudio())
         {
@@ -2292,24 +2162,27 @@ public sealed partial class MainWindow : Window
             _usePremiumWebAudio = true;
             _premiumEndedHandled = false;
             _premiumActiveVideoId = track.VideoId;
+            _lastLoggedAfmt = string.Empty;
             _playbackStatus = "loading";
             UpdateTransportUi("loading", "256 kbps", null);
 
-            bool ready = await EnsurePremiumWebAudioReadyAsync();
-            if (ready && _currentTrack?.VideoId == track.VideoId && PremiumAudioHost.CoreWebView2 is not null)
+            var host = GetOrCreatePremiumWindow();
+            bool ready = await host.EnsureReadyAsync();
+            if (ready && _currentTrack?.VideoId == track.VideoId)
             {
-                PremiumAudioHost.CoreWebView2.Navigate($"https://music.youtube.com/watch?v={track.VideoId}");
+                await host.PlayVideoAsync(track.VideoId, _volume, _isMuted);
 
-                // Watchdog: if WebView2 doesn't start playing within 6s, seamlessly fall back to native Rust WASAPI
+                // Generous 10s watchdog for first cold boot; falls back seamlessly to native Rust WASAPI if stalled
                 var watchVid = track.VideoId;
                 var watchDur = track.DurationSecs;
                 _ = Task.Run(async () =>
                 {
-                    await Task.Delay(6000);
+                    await Task.Delay(10000);
                     DispatcherQueue.TryEnqueue(async () =>
                     {
                         if (_usePremiumWebAudio && _currentTrack?.VideoId == watchVid && _playbackStatus != "playing")
                         {
+                            AudioQualityHelper.LogDiagnostic($"Watchdog triggered after 10s for {watchVid} (status={_playbackStatus}) -> falling back to Rust WASAPI");
                             _usePremiumWebAudio = false;
                             await StopPremiumWebAudioAsync();
                             var (_, fbErr) = await CoreBridge.PlayAsync(watchVid, watchDur);
@@ -2324,7 +2197,7 @@ public sealed partial class MainWindow : Window
             }
             else if (_currentTrack?.VideoId == track.VideoId)
             {
-                // Seamless fallback to native Rust WASAPI if WebView2 unavailable
+                AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow not ready for {track.VideoId} -> Rust WASAPI");
                 _usePremiumWebAudio = false;
                 var (_, playErr) = await CoreBridge.PlayAsync(track.VideoId, track.DurationSecs);
                 if (!string.IsNullOrEmpty(playErr) && _currentTrack?.VideoId == track.VideoId)
@@ -2562,27 +2435,20 @@ public sealed partial class MainWindow : Window
     // ==================== UNIFIED TRANSPORT CONTROLS ====================
     private void PauseCurrent()
     {
-        if (_usePremiumWebAudio) _ = ExecPremiumJsAsync("(() => { const v = document.querySelector('video'); if (v) v.pause(); })()");
+        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.PauseAsync();
         else CoreBridge.Pause();
     }
 
     private void ResumeCurrent()
     {
-        if (_usePremiumWebAudio) _ = ExecPremiumJsAsync("(() => { const v = document.querySelector('video'); if (v) v.play().catch(()=>{}); })()");
+        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.ResumeAsync();
         else CoreBridge.Resume();
     }
 
     private void SeekCurrent(double secs)
     {
-        if (_usePremiumWebAudio)
-        {
-            var s = secs.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
-            _ = ExecPremiumJsAsync($"(() => {{ const v = document.querySelector('video'); if (v) v.currentTime = {s}; }})()");
-        }
-        else
-        {
-            CoreBridge.Seek(secs);
-        }
+        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.SeekAsync(secs);
+        else CoreBridge.Seek(secs);
     }
 
     private void PlayerModeBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
