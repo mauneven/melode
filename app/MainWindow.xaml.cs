@@ -108,12 +108,15 @@ public sealed partial class MainWindow : Window
     {
         this.InitializeComponent();
 
-        // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar
+        // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar + App Icon
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
         AppWindow.Resize(new SizeInt32(1340, 840));
+        var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Melos.ico");
+        if (File.Exists(iconPath))
+            AppWindow.SetIcon(iconPath);
 
         // 2. Initialize Rust Core Engine + Settings
         CoreBridge.Init();
