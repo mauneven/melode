@@ -1,3 +1,4 @@
+use crate::models::PlaybackSnapshot;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, StreamConfig};
 use reqwest::Client;
@@ -5,7 +6,7 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
@@ -13,15 +14,22 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 struct PcmBuffer {
-    /// Interleaved stereo f32 samples resampled to the WASAPI device sample rate.
     samples: Vec<f32>,
-    /// Current sample index (always even, stereo interleaved).
     cursor: usize,
     decode_finished: bool,
 }
 
+#[derive(Clone, Debug)]
+struct MetaStatus {
+    status: String,
+    bitrate_kbps: u32,
+    has_ads: bool,
+    error: Option<String>,
+}
+
 pub struct AudioEngine {
     pcm: Arc<Mutex<PcmBuffer>>,
+    meta: Arc<Mutex<MetaStatus>>,
     is_playing: Arc<AtomicBool>,
     track_ended: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
@@ -29,8 +37,11 @@ pub struct AudioEngine {
     duration_ms: Arc<AtomicU64>,
     output_sample_rate: u32,
     _stream: Option<Stream>,
-    init_error: Option<String>,
 }
+
+// Safe because Stream is held for lifetime of static engine and never accessed concurrently across threads
+unsafe impl Send for AudioEngine {}
+unsafe impl Sync for AudioEngine {}
 
 impl AudioEngine {
     pub fn new() -> Self {
@@ -53,6 +64,12 @@ impl AudioEngine {
         ) {
             Ok((stream, sample_rate)) => Self {
                 pcm,
+                meta: Arc::new(Mutex::new(MetaStatus {
+                    status: "stopped".into(),
+                    bitrate_kbps: 0,
+                    has_ads: false,
+                    error: None,
+                })),
                 is_playing,
                 track_ended,
                 volume_bits,
@@ -60,10 +77,15 @@ impl AudioEngine {
                 duration_ms,
                 output_sample_rate: sample_rate,
                 _stream: Some(stream),
-                init_error: None,
             },
             Err(err) => Self {
                 pcm,
+                meta: Arc::new(Mutex::new(MetaStatus {
+                    status: "error".into(),
+                    bitrate_kbps: 0,
+                    has_ads: false,
+                    error: Some(err),
+                })),
                 is_playing,
                 track_ended,
                 volume_bits,
@@ -71,16 +93,11 @@ impl AudioEngine {
                 duration_ms,
                 output_sample_rate: 48_000,
                 _stream: None,
-                init_error: Some(err),
             },
         }
     }
 
-    pub fn init_error(&self) -> Option<&str> {
-        self.init_error.as_deref()
-    }
-
-    pub fn start_loading(&self, duration_hint_secs: f64) -> u64 {
+    pub fn begin_loading(&self, duration_hint_secs: f64) -> u64 {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.is_playing.store(false, Ordering::SeqCst);
         self.track_ended.store(false, Ordering::SeqCst);
@@ -91,69 +108,131 @@ impl AudioEngine {
             buf.cursor = 0;
             buf.decode_finished = false;
         }
+        if let Ok(mut m) = self.meta.lock() {
+            m.status = "loading".into();
+            m.error = None;
+            m.bitrate_kbps = 0;
+        }
         gen
     }
 
-    /// Downloads and decodes an M4A/AAC stream into the live playback buffer.
-    pub fn spawn_stream_load(
+    pub fn set_error(&self, gen: u64, err: String) {
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        self.is_playing.store(false, Ordering::SeqCst);
+        if let Ok(mut m) = self.meta.lock() {
+            m.status = "error".into();
+            m.error = Some(err);
+        }
+    }
+
+    pub fn load_stream_async(
         &self,
+        rt: &tokio::runtime::Runtime,
         client: Client,
         url: String,
         user_agent: String,
+        bitrate_kbps: u32,
+        has_ads: bool,
+        duration_hint: f64,
         gen: u64,
-    ) -> tokio::task::JoinHandle<Result<f64, String>> {
+    ) {
+        if self.generation.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        if duration_hint > 0.0 {
+            self.duration_ms
+                .store((duration_hint * 1000.0) as u64, Ordering::SeqCst);
+        }
+        if let Ok(mut m) = self.meta.lock() {
+            m.bitrate_kbps = bitrate_kbps;
+            m.has_ads = has_ads;
+            m.error = None;
+        }
+
         let pcm = self.pcm.clone();
+        let meta = self.meta.clone();
         let is_playing = self.is_playing.clone();
         let generation = self.generation.clone();
         let duration_ms = self.duration_ms.clone();
         let target_rate = self.output_sample_rate;
 
-        tokio::spawn(async move {
-            let resp = client
-                .get(&url)
-                .header("User-Agent", &user_agent)
-                .send()
+        rt.spawn(async move {
+            let res: Result<(), String> = async {
+                let resp = client
+                    .get(&url)
+                    .header("User-Agent", &user_agent)
+                    .send()
+                    .await
+                    .map_err(|e| format!("Error descargando audio: {e}"))?;
+
+                if !resp.status().is_success() {
+                    return Err(format!("El stream devolvió HTTP {}", resp.status()));
+                }
+
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Error leyendo audio: {e}"))?;
+
+                if generation.load(Ordering::SeqCst) != gen {
+                    return Ok(());
+                }
+
+                let pcm_c = pcm.clone();
+                let meta_c = meta.clone();
+                let is_playing_c = is_playing.clone();
+                let gen_c = generation.clone();
+                let dur_c = duration_ms.clone();
+
+                tokio::task::spawn_blocking(move || {
+                    decode_mp4_audio_track(
+                        bytes.to_vec(),
+                        target_rate,
+                        gen,
+                        gen_c,
+                        pcm_c,
+                        meta_c,
+                        is_playing_c,
+                        dur_c,
+                    )
+                })
                 .await
-                .map_err(|e| format!("Error descargando audio: {e}"))?;
+                .map_err(|e| format!("Error en hilo de decodificación: {e}"))??;
 
-            if !resp.status().is_success() {
-                return Err(format!("El stream de audio devolvió HTTP {}", resp.status()));
+                Ok(())
             }
+            .await;
 
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("Error recibiendo stream de audio: {e}"))?;
-
-            if generation.load(Ordering::SeqCst) != gen {
-                return Ok(0.0);
+            if let Err(err) = res {
+                if generation.load(Ordering::SeqCst) == gen {
+                    is_playing.store(false, Ordering::SeqCst);
+                    if let Ok(mut m) = meta.lock() {
+                        m.status = "error".into();
+                        m.error = Some(err);
+                    }
+                }
             }
-
-            // Decode on a blocking thread so the UI & async runtime stay 100% smooth
-            let decode_res = tokio::task::spawn_blocking(move || {
-                decode_m4a_progressive(
-                    bytes.to_vec(),
-                    target_rate,
-                    gen,
-                    generation,
-                    pcm,
-                    is_playing,
-                    duration_ms,
-                )
-            })
-            .await
-            .map_err(|e| format!("Error en hilo de decodificación: {e}"))??;
-
-            Ok(decode_res)
-        })
+        });
     }
 
     pub fn play(&self) {
         self.is_playing.store(true, Ordering::SeqCst);
+        if let Ok(mut m) = self.meta.lock() {
+            if m.status == "paused" || m.status == "stopped" {
+                m.status = "playing".into();
+            }
+        }
     }
 
     pub fn pause(&self) {
         self.is_playing.store(false, Ordering::SeqCst);
+        if let Ok(mut m) = self.meta.lock() {
+            if m.status == "playing" {
+                m.status = "paused".into();
+            }
+        }
     }
 
     pub fn stop(&self) {
@@ -164,6 +243,10 @@ impl AudioEngine {
             buf.samples.clear();
             buf.cursor = 0;
             buf.decode_finished = false;
+        }
+        if let Ok(mut m) = self.meta.lock() {
+            m.status = "stopped".into();
+            m.error = None;
         }
     }
 
@@ -182,48 +265,56 @@ impl AudioEngine {
         self.track_ended.store(false, Ordering::SeqCst);
     }
 
-    pub fn position_secs(&self) -> f64 {
-        let cursor = self.pcm.lock().map(|b| b.cursor).unwrap_or(0);
-        (cursor / 2) as f64 / self.output_sample_rate as f64
-    }
-
-    pub fn duration_secs(&self) -> f64 {
-        let from_buf = self
+    pub fn snapshot(&self) -> PlaybackSnapshot {
+        let (pos, buf_dur) = self
             .pcm
             .lock()
             .map(|b| {
-                if b.decode_finished && !b.samples.is_empty() {
+                let p = (b.cursor / 2) as f64 / self.output_sample_rate as f64;
+                let d = if b.decode_finished && !b.samples.is_empty() {
                     (b.samples.len() / 2) as f64 / self.output_sample_rate as f64
                 } else {
                     0.0
-                }
+                };
+                (p, d)
             })
-            .unwrap_or(0.0);
-        if from_buf > 0.0 {
-            from_buf
+            .unwrap_or((0.0, 0.0));
+
+        let duration_secs = if buf_dur > 0.0 {
+            buf_dur
         } else {
             self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0
-        }
-    }
+        };
 
-    pub fn take_track_ended(&self) -> bool {
-        self.track_ended.swap(false, Ordering::SeqCst)
+        let track_ended = self.track_ended.swap(false, Ordering::SeqCst);
+        let m = self
+            .meta
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(MetaStatus {
+                status: "stopped".into(),
+                bitrate_kbps: 0,
+                has_ads: false,
+                error: None,
+            });
+
+        PlaybackSnapshot {
+            status: m.status,
+            position_secs: pos,
+            duration_secs,
+            track_ended,
+            bitrate_kbps: m.bitrate_kbps,
+            has_ads: m.has_ads,
+            error: m.error,
+        }
     }
 }
 
-fn decode_m4a_progressive(
-    data: Vec<u8>,
-    target_rate: u32,
-    gen: u64,
-    generation: Arc<AtomicU64>,
-    pcm: Arc<Mutex<PcmBuffer>>,
-    is_playing: Arc<AtomicBool>,
-    duration_ms: Arc<AtomicU64>,
-) -> Result<f64, String> {
+pub fn decode_mp4_to_pcm_test(data: Vec<u8>) -> Result<usize, String> {
     let cursor = Cursor::new(data);
     let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
     let mut hint = Hint::new();
-    hint.with_extension("m4a");
+    hint.with_extension("mp4");
 
     let probed = symphonia::default::get_probe()
         .format(
@@ -232,12 +323,78 @@ fn decode_m4a_progressive(
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .map_err(|e| format!("No se pudo leer el contenedor de audio: {e}"))?;
+        .map_err(|e| format!("probe err: {e}"))?;
 
     let mut format = probed.format;
-    let track = format
-        .default_track()
-        .ok_or("El stream no contiene una pista de audio")?;
+    let track = find_audio_track(format.tracks())
+        .ok_or("No audio track found in MP4")?;
+    let track_id = track.id;
+    let codec_params = track.codec_params.clone();
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make(&codec_params, &DecoderOptions::default())
+        .map_err(|e| format!("decoder err: {e}"))?;
+
+    let mut decoded_samples = 0usize;
+    let mut sb: Option<SampleBuffer<f32>> = None;
+    for _ in 0..400 {
+        let Ok(packet) = format.next_packet() else { break };
+        if packet.track_id() != track_id {
+            continue;
+        }
+        if let Ok(decoded) = decoder.decode(&packet) {
+            let spec = *decoded.spec();
+            let buf = sb.get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+            buf.copy_interleaved_ref(decoded);
+            decoded_samples += buf.samples().len();
+        }
+    }
+    Ok(decoded_samples)
+}
+
+fn find_audio_track(
+    tracks: &[symphonia::core::formats::Track],
+) -> Option<&symphonia::core::formats::Track> {
+    // Explicitly pick AAC audio track first (critical for MP4 containers that also contain an H.264 video track!)
+    tracks
+        .iter()
+        .find(|t| t.codec_params.codec == CODEC_TYPE_AAC)
+        .or_else(|| {
+            tracks.iter().find(|t| {
+                t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.channels.is_some()
+            })
+        })
+        .or_else(|| tracks.iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_mp4_audio_track(
+    data: Vec<u8>,
+    target_rate: u32,
+    gen: u64,
+    generation: Arc<AtomicU64>,
+    pcm: Arc<Mutex<PcmBuffer>>,
+    meta: Arc<Mutex<MetaStatus>>,
+    is_playing: Arc<AtomicBool>,
+    duration_ms: Arc<AtomicU64>,
+) -> Result<(), String> {
+    let cursor = Cursor::new(data);
+    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
+    let mut hint = Hint::new();
+    hint.with_extension("mp4");
+
+    let probed = symphonia::default::get_probe()
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
+        .map_err(|e| format!("No se pudo leer el audio: {e}"))?;
+
+    let mut format = probed.format;
+    let track = find_audio_track(format.tracks())
+        .ok_or("No se encontró pista de audio AAC en el stream")?;
     let track_id = track.id;
     let codec_params = track.codec_params.clone();
 
@@ -259,7 +416,7 @@ fn decode_m4a_progressive(
 
     loop {
         if generation.load(Ordering::SeqCst) != gen {
-            return Ok(0.0);
+            return Ok(());
         }
 
         let packet = match format.next_packet() {
@@ -269,7 +426,6 @@ fn decode_m4a_progressive(
             {
                 break;
             }
-            Err(SymphoniaError::ResetRequired) => break,
             Err(_) => break,
         };
 
@@ -287,23 +443,19 @@ fn decode_m4a_progressive(
         let src_rate = spec.rate;
         let channels = spec.channels.count().max(1);
 
-        let sb = sample_buf.get_or_insert_with(|| {
-            SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
-        });
+        let sb = sample_buf
+            .get_or_insert_with(|| SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
         sb.copy_interleaved_ref(decoded);
         let raw = sb.samples();
 
-        // Convert to stereo interleaved
         let stereo = to_stereo(raw, channels);
-        // Resample to WASAPI output sample rate if needed
         let resampled = resample_stereo(&stereo, src_rate, target_rate);
         total_stereo_frames += resampled.len() / 2;
         pending_batch.extend_from_slice(&resampled);
 
-        // Flush chunks progressively (~0.25s per flush) so playback begins instantly
         if pending_batch.len() >= (target_rate as usize / 2) {
             if generation.load(Ordering::SeqCst) != gen {
-                return Ok(0.0);
+                return Ok(());
             }
             if let Ok(mut buf) = pcm.lock() {
                 buf.samples.extend_from_slice(&pending_batch);
@@ -313,12 +465,15 @@ fn decode_m4a_progressive(
             if !started_playback {
                 started_playback = true;
                 is_playing.store(true, Ordering::SeqCst);
+                if let Ok(mut m) = meta.lock() {
+                    m.status = "playing".into();
+                }
             }
         }
     }
 
     if generation.load(Ordering::SeqCst) != gen {
-        return Ok(0.0);
+        return Ok(());
     }
 
     if let Ok(mut buf) = pcm.lock() {
@@ -330,13 +485,16 @@ fn decode_m4a_progressive(
 
     if !started_playback && total_stereo_frames > 0 {
         is_playing.store(true, Ordering::SeqCst);
+        if let Ok(mut m) = meta.lock() {
+            m.status = "playing".into();
+        }
     }
 
     let final_secs = total_stereo_frames as f64 / target_rate as f64;
     if final_secs > 0.0 {
         duration_ms.store((final_secs * 1000.0) as u64, Ordering::Relaxed);
     }
-    Ok(final_secs)
+    Ok(())
 }
 
 fn to_stereo(raw: &[f32], channels: usize) -> Vec<f32> {
@@ -401,7 +559,7 @@ fn init_cpal_stream(
     let config: StreamConfig = default_cfg.into();
 
     let err_fn = |err| {
-        eprintln!("Error en stream de audio WASAPI: {err}");
+        eprintln!("WASAPI error: {err}");
     };
 
     let stream = match sample_format {
@@ -409,18 +567,32 @@ fn init_cpal_stream(
             .build_output_stream(
                 &config,
                 move |data: &mut [f32], _| {
-                    fill_output_f32(data, out_channels, &pcm, &is_playing, &track_ended, &volume_bits);
+                    fill_output_f32(
+                        data,
+                        out_channels,
+                        &pcm,
+                        &is_playing,
+                        &track_ended,
+                        &volume_bits,
+                    );
                 },
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error abriendo stream F32: {e}"))?,
+            .map_err(|e| format!("Error stream F32: {e}"))?,
         SampleFormat::I16 => device
             .build_output_stream(
                 &config,
                 move |data: &mut [i16], _| {
                     let mut tmp = vec![0.0f32; data.len()];
-                    fill_output_f32(&mut tmp, out_channels, &pcm, &is_playing, &track_ended, &volume_bits);
+                    fill_output_f32(
+                        &mut tmp,
+                        out_channels,
+                        &pcm,
+                        &is_playing,
+                        &track_ended,
+                        &volume_bits,
+                    );
                     for (dst, &s) in data.iter_mut().zip(tmp.iter()) {
                         *dst = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                     }
@@ -428,13 +600,20 @@ fn init_cpal_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error abriendo stream I16: {e}"))?,
+            .map_err(|e| format!("Error stream I16: {e}"))?,
         SampleFormat::U16 => device
             .build_output_stream(
                 &config,
                 move |data: &mut [u16], _| {
                     let mut tmp = vec![0.0f32; data.len()];
-                    fill_output_f32(&mut tmp, out_channels, &pcm, &is_playing, &track_ended, &volume_bits);
+                    fill_output_f32(
+                        &mut tmp,
+                        out_channels,
+                        &pcm,
+                        &is_playing,
+                        &track_ended,
+                        &volume_bits,
+                    );
                     for (dst, &s) in data.iter_mut().zip(tmp.iter()) {
                         *dst = (((s.clamp(-1.0, 1.0) + 1.0) * 0.5) * u16::MAX as f32) as u16;
                     }
@@ -442,7 +621,7 @@ fn init_cpal_stream(
                 err_fn,
                 None,
             )
-            .map_err(|e| format!("Error abriendo stream U16: {e}"))?,
+            .map_err(|e| format!("Error stream U16: {e}"))?,
         other => return Err(format!("Formato de audio no soportado: {other:?}")),
     };
 
@@ -467,7 +646,6 @@ fn fill_output_f32(
     }
 
     let raw_vol = f32::from_bits(volume_bits.load(Ordering::Relaxed));
-    // Smooth perceptual gain curve
     let gain = raw_vol * raw_vol;
 
     let Ok(mut buf) = pcm.try_lock() else {

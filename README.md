@@ -1,24 +1,29 @@
 # Melos
 
-A fast, lightweight, 100% native Windows 11 YouTube Music client written in Rust.
+A fast, lightweight, genuinely native **Windows 11** YouTube Music client built with **WinUI 3 (Windows App SDK)** + a **100% Rust core engine** (`melos_core.dll`).
 
-## Highlights
-- **100% Native Rust**: GPU-accelerated UI (`iced` / `wgpu`), zero Electron, zero WebView2.
-- **Windows 11 Fluent Look**: Real Mica backdrop (`DwmSetWindowAttribute`), dark translucent surfaces, smooth animations, and native Windows Media Controls (SMTC).
-- **Pure Rust Audio Engine**: Native AAC/M4A decoding (`symphonia`) with direct WASAPI output (`cpal`).
-- **Synced Animated Lyrics**: Real-time time-synced lyrics with active-line focus and click-to-seek.
-- **Privacy & Security**: Session credentials are encrypted locally using Windows DPAPI (`CryptProtectData`).
-
-## Roadmap
-- [x] **Stage 1 (MVP)**: Search, native audio playback, Windows 11 Mica UI (player on left, search & navigation top-right), synced animated lyrics, sign in / sign out.
-- [ ] **Stage 2**: Home recommendations feed & Explore (moods, genres, charts).
-- [ ] **Stage 3**: Library (playlists, albums, liked songs, playlist editing) & queue management.
-- [ ] **Stage 4**: MSIX packaging & Microsoft Store release.
+## Architecture
+- **`app/` — Official Microsoft WinUI 3 Native Windows 11 UI**:
+  - Real `MicaBackdrop` (Mica Alt) and seamless integrated tall Windows 11 titlebar (`ExtendsContentIntoTitleBar`).
+  - Authentic Windows 11 Fluent controls (`AutoSuggestBox`, `SelectorBar`, `PersonPicture`, `Slider`, `Segoe UI Variable`, `Segoe Fluent Icons`).
+  - Automatic Google / YouTube Music Sign-In via embedded native `WebView2` dialog (captures session cookies automatically and closes — zero manual setup).
+  - Native Windows 11 System Media Transport Controls (`SMTC`) for media keys, volume flyout, and lock screen.
+- **`core/` — 100% Rust Engine (`melos_core.dll`)**:
+  - Pure Rust AAC/MP4 decoding (`symphonia`) + direct WASAPI output (`cpal`).
+  - Native YouTube Music InnerTube API client (Search, Home recommendations, Explore moods/genres/charts, Library, Up Next Radio).
+  - Real-time synced animated lyrics (`LRCLIB` + YouTube Music fallback).
+  - Local Windows DPAPI (`CryptProtectData`) encrypted session storage.
 
 ## Building from Source
 
 ```powershell
+# 1. Build the Rust core engine
+cd core
 cargo build --release
+
+# 2. Build the native WinUI 3 Windows 11 app
+cd ..\app
+dotnet build Melos.csproj -c Release -p:Platform=x64
 ```
 
 ## License

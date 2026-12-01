@@ -1,0 +1,505 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Melos.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Melos">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="52" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Seamless Windows 11 Integrated Title Bar (Top-Left Brand + Drag Region | Top-Right Search & Account) -->
+        <Grid Grid.Row="0" Padding="18,0,152,0" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Draggable Title Bar Region -->
+            <Grid x:Name="TitleBarDragRegion" Grid.Column="0" Background="Transparent">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <FontIcon Glyph="&#xEC4F;"
+                              FontSize="16"
+                              Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Melos"
+                               Style="{StaticResource BodyStrongTextBlockStyle}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+
+            <!-- Top-Right Native Windows 11 Search Box (AutoSuggestBox) -->
+            <AutoSuggestBox x:Name="SearchBox"
+                            Grid.Column="1"
+                            Width="320"
+                            VerticalAlignment="Center"
+                            PlaceholderText="Buscar canciones, artistas, álbumes..."
+                            QueryIcon="Find"
+                            QuerySubmitted="SearchBox_QuerySubmitted" />
+
+            <!-- Top-Right Account Button (PersonPicture + Sign In / Account Menu) -->
+            <Button x:Name="AccountButton"
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    Padding="8,4,12,4"
+                    CornerRadius="18"
+                    Click="AccountButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <PersonPicture x:Name="AccountAvatar"
+                                   Width="24"
+                                   Height="24"
+                                   Initials="M" />
+                    <TextBlock x:Name="AccountLabel"
+                               Text="Iniciar sesión"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               VerticalAlignment="Center" />
+                    <Border x:Name="PremiumBadge"
+                            Visibility="Collapsed"
+                            Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                            CornerRadius="4"
+                            Padding="5,1">
+                        <TextBlock x:Name="PremiumBadgeText"
+                                   Text="Premium"
+                                   FontSize="10"
+                                   FontWeight="SemiBold"
+                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                    </Border>
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Main Split Layout: Left Player Pane | Right Navigation & Content Pane -->
+        <Grid Grid.Row="1" Padding="16,4,16,16" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="348" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT PANE: Native Windows 11 Player Card -->
+            <Border Grid.Column="0"
+                    Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="16">
+                <Grid RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Player Sub-view Selector: Portada | Letras | Cola -->
+                    <SelectorBar x:Name="PlayerModeBar"
+                                 Grid.Row="0"
+                                 HorizontalAlignment="Center"
+                                 SelectionChanged="PlayerModeBar_SelectionChanged">
+                        <SelectorBarItem x:Name="ModeCoverItem" Text="Portada" IsSelected="True">
+                            <SelectorBarItem.Icon>
+                                <FontIcon Glyph="&#xE93C;" />
+                            </SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                        <SelectorBarItem x:Name="ModeLyricsItem" Text="Letras">
+                            <SelectorBarItem.Icon>
+                                <FontIcon Glyph="&#xE8D2;" />
+                            </SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                        <SelectorBarItem x:Name="ModeQueueItem" Text="Cola">
+                            <SelectorBarItem.Icon>
+                                <FontIcon Glyph="&#xE90B;" />
+                            </SelectorBarItem.Icon>
+                        </SelectorBarItem>
+                    </SelectorBar>
+
+                    <!-- STAGE 1: Album Cover & Track Metadata -->
+                    <Grid x:Name="CoverStage" Grid.Row="1" Visibility="Visible">
+                        <StackPanel VerticalAlignment="Center" Spacing="14">
+                            <Border Width="264"
+                                    Height="264"
+                                    HorizontalAlignment="Center"
+                                    CornerRadius="8"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                <Grid>
+                                    <FontIcon x:Name="CoverPlaceholderIcon"
+                                              Glyph="&#xEC4F;"
+                                              FontSize="64"
+                                              Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                                    <Image x:Name="CoverImage"
+                                           Stretch="UniformToFill" />
+                                </Grid>
+                            </Border>
+
+                            <StackPanel Spacing="4" Padding="4,0">
+                                <TextBlock x:Name="TrackTitleText"
+                                           Text="Sin reproducción"
+                                           Style="{StaticResource SubtitleTextBlockStyle}"
+                                           MaxLines="2"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="TrackArtistText"
+                                           Text="Selecciona una canción para comenzar"
+                                           Style="{StaticResource BodyTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           MaxLines="1"
+                                           TextTrimming="CharacterEllipsis" />
+                                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,4,0,0">
+                                    <Border x:Name="QualityPill"
+                                            Visibility="Collapsed"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Padding="7,2">
+                                        <TextBlock x:Name="QualityPillText"
+                                                   Text="AAC 128 kbps"
+                                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </Border>
+                                    <Border x:Name="AdStatusPill"
+                                            Visibility="Collapsed"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Padding="7,2">
+                                        <TextBlock x:Name="AdStatusPillText"
+                                                   Text="Cuenta gratuita"
+                                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- STAGE 2: Animated Synced Lyrics -->
+                    <Grid x:Name="LyricsStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="10">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Compact Track Header -->
+                        <Border Grid.Row="0"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="8">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="40" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="40" Height="40" CornerRadius="4"
+                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                    <Image x:Name="LyricsMiniCover" Stretch="UniformToFill" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock x:Name="LyricsMiniTitle"
+                                               Text="Letras"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}"
+                                               MaxLines="1"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="LyricsMiniArtist"
+                                               Text=""
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               MaxLines="1"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- Synced Scrollable Lyrics Container -->
+                        <Grid Grid.Row="1">
+                            <ProgressRing x:Name="LyricsProgressRing"
+                                          IsActive="False"
+                                          Visibility="Collapsed"
+                                          Width="28" Height="28"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                            <TextBlock x:Name="LyricsEmptyText"
+                                       Text="Reproduce una canción para ver letras sincronizadas."
+                                       Style="{StaticResource BodyTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       TextAlignment="Center"
+                                       Margin="16" />
+                            <ScrollViewer x:Name="LyricsScrollViewer"
+                                          VerticalScrollBarVisibility="Auto"
+                                          Visibility="Collapsed">
+                                <StackPanel x:Name="LyricsLinesPanel"
+                                            Spacing="6"
+                                            Padding="2,16,8,140" />
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+
+                    <!-- STAGE 3: Up Next Queue -->
+                    <Grid x:Name="QueueStage" Grid.Row="1" Visibility="Collapsed" RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="QueueHeaderText"
+                                   Text="A continuación"
+                                   Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ListView x:Name="QueueListView"
+                                  Grid.Row="1"
+                                  SelectionMode="Single"
+                                  IsItemClickEnabled="True"
+                                  ItemClick="QueueListView_ItemClick">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Padding="4,6" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="1">
+                                            <TextBlock Text="{Binding Title}"
+                                                       Style="{StaticResource BodyTextBlockStyle}"
+                                                       MaxLines="1"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Artist}"
+                                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       MaxLines="1"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1"
+                                                   Text="{Binding DurationText}"
+                                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+
+                    <!-- Error InfoBar (only visible on error) -->
+                    <InfoBar x:Name="PlaybackErrorBar"
+                             Grid.Row="2"
+                             IsOpen="False"
+                             Severity="Error"
+                             IsClosable="True"
+                             Title="Error de reproducción" />
+
+                    <!-- Seek Bar & Timestamps -->
+                    <StackPanel Grid.Row="3" Spacing="2">
+                        <Slider x:Name="SeekSlider"
+                                Minimum="0"
+                                Maximum="100"
+                                Value="0"
+                                IsThumbToolTipEnabled="False"
+                                ValueChanged="SeekSlider_ValueChanged" />
+                        <Grid>
+                            <TextBlock x:Name="CurrentTimeText"
+                                       Text="0:00"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="TotalTimeText"
+                                       Text="0:00"
+                                       HorizontalAlignment="Right"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <!-- Native Windows 11 Transport Controls -->
+                    <Grid Grid.Row="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <ToggleButton x:Name="ShuffleButton"
+                                      Grid.Column="0"
+                                      HorizontalAlignment="Left"
+                                      Width="36" Height="36"
+                                      Padding="0"
+                                      CornerRadius="18"
+                                      ToolTipService.ToolTip="Aleatorio"
+                                      Click="ShuffleButton_Click">
+                            <FontIcon Glyph="&#xE8B1;" FontSize="14" />
+                        </ToggleButton>
+
+                        <Button x:Name="PrevButton"
+                                Grid.Column="1"
+                                Width="38" Height="38"
+                                Padding="0"
+                                Margin="0,0,8,0"
+                                CornerRadius="19"
+                                ToolTipService.ToolTip="Anterior"
+                                Click="PrevButton_Click">
+                            <FontIcon Glyph="&#xE892;" FontSize="15" />
+                        </Button>
+
+                        <Button x:Name="PlayPauseButton"
+                                Grid.Column="2"
+                                Width="46" Height="46"
+                                Padding="0"
+                                CornerRadius="23"
+                                Style="{StaticResource AccentButtonStyle}"
+                                ToolTipService.ToolTip="Reproducir / Pausar"
+                                Click="PlayPauseButton_Click">
+                            <Grid>
+                                <FontIcon x:Name="PlayPauseIcon" Glyph="&#xE768;" FontSize="18" />
+                                <ProgressRing x:Name="PlayLoadingRing"
+                                              Width="20" Height="20"
+                                              IsActive="False"
+                                              Visibility="Collapsed"
+                                              Foreground="White" />
+                            </Grid>
+                        </Button>
+
+                        <Button x:Name="NextButton"
+                                Grid.Column="3"
+                                Width="38" Height="38"
+                                Padding="0"
+                                Margin="8,0,0,0"
+                                CornerRadius="19"
+                                ToolTipService.ToolTip="Siguiente"
+                                Click="NextButton_Click">
+                            <FontIcon Glyph="&#xE893;" FontSize="15" />
+                        </Button>
+
+                        <ToggleButton x:Name="RepeatButton"
+                                      Grid.Column="4"
+                                      HorizontalAlignment="Right"
+                                      Width="36" Height="36"
+                                      Padding="0"
+                                      CornerRadius="18"
+                                      ToolTipService.ToolTip="Repetir"
+                                      Click="RepeatButton_Click">
+                            <FontIcon x:Name="RepeatIcon" Glyph="&#xE8EE;" FontSize="14" />
+                        </ToggleButton>
+                    </Grid>
+
+                    <!-- Volume Control -->
+                    <Grid Grid.Row="5" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="34" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="MuteButton"
+                                Width="32" Height="32"
+                                Padding="0"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="MuteButton_Click">
+                            <FontIcon x:Name="VolumeIcon" Glyph="&#xE767;" FontSize="15" />
+                        </Button>
+                        <Slider x:Name="VolumeSlider"
+                                Grid.Column="1"
+                                Minimum="0"
+                                Maximum="100"
+                                Value="85"
+                                VerticalAlignment="Center"
+                                ValueChanged="VolumeSlider_ValueChanged" />
+                        <TextBlock x:Name="VolumePercentText"
+                                   Grid.Column="2"
+                                   Text="85%"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   TextAlignment="Right" />
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- RIGHT PANE: Sub-options (Home / Explorar / Librería) + Live Content -->
+            <Border Grid.Column="1"
+                    Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="20,14,20,16">
+                <Grid RowSpacing="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Header Row: Section Title Left | Home / Explorar / Librería Sub-options Right (under Search Bar) -->
+                    <Grid Grid.Row="0">
+                        <TextBlock x:Name="PageHeaderTitle"
+                                   Text="Home"
+                                   Style="{StaticResource TitleTextBlockStyle}"
+                                   VerticalAlignment="Center" />
+
+                        <SelectorBar x:Name="MainNavBar"
+                                     HorizontalAlignment="Right"
+                                     VerticalAlignment="Center"
+                                     SelectionChanged="MainNavBar_SelectionChanged">
+                            <SelectorBarItem x:Name="NavHomeItem" Text="Home" IsSelected="True">
+                                <SelectorBarItem.Icon>
+                                    <FontIcon Glyph="&#xE80F;" />
+                                </SelectorBarItem.Icon>
+                            </SelectorBarItem>
+                            <SelectorBarItem x:Name="NavExploreItem" Text="Explorar">
+                                <SelectorBarItem.Icon>
+                                    <FontIcon Glyph="&#xE774;" />
+                                </SelectorBarItem.Icon>
+                            </SelectorBarItem>
+                            <SelectorBarItem x:Name="NavLibraryItem" Text="Librería">
+                                <SelectorBarItem.Icon>
+                                    <FontIcon Glyph="&#xE8F1;" />
+                                </SelectorBarItem.Icon>
+                            </SelectorBarItem>
+                        </SelectorBar>
+                    </Grid>
+
+                    <!-- Search Filter Bar (visible only in Search view) -->
+                    <SelectorBar x:Name="SearchFilterBar"
+                                 Grid.Row="1"
+                                 Visibility="Collapsed"
+                                 SelectionChanged="SearchFilterBar_SelectionChanged">
+                        <SelectorBarItem x:Name="FilterSongs" Text="Canciones" Tag="songs" IsSelected="True" />
+                        <SelectorBarItem x:Name="FilterAll" Text="Todo" Tag="all" />
+                        <SelectorBarItem x:Name="FilterAlbums" Text="Álbumes" Tag="albums" />
+                        <SelectorBarItem x:Name="FilterPlaylists" Text="Playlists" Tag="playlists" />
+                    </SelectorBar>
+
+                    <!-- Main Scrollable Content Host -->
+                    <Grid Grid.Row="2">
+                        <ProgressRing x:Name="ContentLoadingRing"
+                                      Width="36" Height="36"
+                                      IsActive="False"
+                                      Visibility="Collapsed"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center" />
+
+                        <InfoBar x:Name="ContentErrorBar"
+                                 IsOpen="False"
+                                 Severity="Error"
+                                 VerticalAlignment="Top" />
+
+                        <!-- Dynamic Native ScrollView for Home / Explorar / Librería / Search -->
+                        <ScrollViewer x:Name="MainContentScroll" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="MainContentStack" Spacing="20" Padding="0,0,8,20" />
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

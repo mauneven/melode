@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Melos.SignInWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Iniciar sesión en YouTube Music">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="44" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Seamless Windows 11 Title Bar -->
+        <Grid x:Name="TitleBarArea" Grid.Row="0" Padding="16,0">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE77B;" FontSize="15" />
+                <TextBlock Text="Iniciar sesión con Google — Melos"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <ProgressBar x:Name="LoadingBar"
+                     Grid.Row="1"
+                     IsIndeterminate="True"
+                     Visibility="Visible" />
+
+        <WebView2 x:Name="AuthWebView" Grid.Row="2" />
+    </Grid>
+</Window>

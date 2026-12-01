@@ -1,0 +1,151 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchFilter {
+    Songs,
+    All,
+    Albums,
+    Playlists,
+}
+
+impl SearchFilter {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "all" | "todo" => SearchFilter::All,
+            "albums" | "albumes" => SearchFilter::Albums,
+            "playlists" => SearchFilter::Playlists,
+            _ => SearchFilter::Songs,
+        }
+    }
+
+    pub fn innertube_params(&self) -> Option<&'static str> {
+        match self {
+            SearchFilter::Songs => Some("EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"),
+            SearchFilter::All => None,
+            SearchFilter::Albums => Some("EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D"),
+            SearchFilter::Playlists => Some("EgeKAQQoAEABagoQCRADEAoQBRAE"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Track {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_secs: f64,
+    pub duration_text: String,
+    pub thumbnail_url: String,
+    pub high_res_thumbnail_url: String,
+    pub is_explicit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shelf {
+    pub title: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoodChip {
+    pub title: String,
+    pub color_hex: String,
+    pub browse_id: String,
+    pub params: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExploreData {
+    pub moods: Vec<MoodChip>,
+    pub shelves: Vec<Shelf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioStreamInfo {
+    pub url: String,
+    pub user_agent: String,
+    pub bitrate_kbps: u32,
+    pub itag: u32,
+    pub duration_secs: f64,
+    pub has_ads: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricLine {
+    pub time_secs: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "data")]
+pub enum LyricsState {
+    Synced(Vec<LyricLine>),
+    Plain(Vec<String>),
+    Instrumental,
+    NotFound,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountSession {
+    pub cookie: String,
+    pub sapisid: String,
+    pub account_name: String,
+    pub account_handle: String,
+    pub avatar_url: Option<String>,
+    pub is_premium: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicAccountInfo {
+    pub signed_in: bool,
+    pub account_name: String,
+    pub account_handle: String,
+    pub avatar_url: Option<String>,
+    pub is_premium: bool,
+}
+
+impl From<Option<&AccountSession>> for PublicAccountInfo {
+    fn from(opt: Option<&AccountSession>) -> Self {
+        match opt {
+            Some(s) => Self {
+                signed_in: true,
+                account_name: s.account_name.clone(),
+                account_handle: s.account_handle.clone(),
+                avatar_url: s.avatar_url.clone(),
+                is_premium: s.is_premium,
+            },
+            None => Self {
+                signed_in: false,
+                account_name: String::new(),
+                account_handle: String::new(),
+                avatar_url: None,
+                is_premium: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaybackSnapshot {
+    pub status: String, // "stopped" | "loading" | "playing" | "paused" | "error"
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub track_ended: bool,
+    pub bitrate_kbps: u32,
+    pub has_ads: bool,
+    pub error: Option<String>,
+}
+
+pub fn parse_duration_text(text: &str) -> f64 {
+    let parts: Vec<f64> = text
+        .trim()
+        .split(':')
+        .filter_map(|p| p.parse::<f64>().ok())
+        .collect();
+    match parts.as_slice() {
+        [m, s] => m * 60.0 + s,
+        [h, m, s] => h * 3600.0 + m * 60.0 + s,
+        _ => 0.0,
+    }
+}

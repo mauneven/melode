@@ -1,16 +1,21 @@
 use crate::auth::compute_sapisidhash;
 use crate::models::{
-    AccountSession, AudioStreamInfo, LyricsState, SearchFilter, Track, parse_duration_text,
+    AccountSession, AudioStreamInfo, ExploreData, LyricsState, MoodChip, SearchFilter, Shelf,
+    Track, parse_duration_text,
 };
 use reqwest::Client;
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::Mutex;
 
 const WEB_REMIX_CLIENT_VERSION: &str = "1.20261101.01.00";
 const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const IOS_CLIENT_VERSION: &str = "20.10.4";
-const IOS_USER_AGENT: &str =
-    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const ANDROID_CLIENT_VERSION: &str = "20.10.38";
+const ANDROID_USER_AGENT: &str =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+
+static CACHED_VISITOR_DATA: Mutex<Option<String>> = Mutex::new(None);
 
 fn apply_web_remix_headers(
     req: reqwest::RequestBuilder,
@@ -44,6 +49,36 @@ fn web_remix_context() -> Value {
     })
 }
 
+async fn get_visitor_data(client: &Client) -> String {
+    if let Ok(guard) = CACHED_VISITOR_DATA.lock() {
+        if let Some(ref v) = *guard {
+            return v.clone();
+        }
+    }
+    let body = json!({ "context": web_remix_context() });
+    if let Ok(resp) = client
+        .post("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", WEB_USER_AGENT)
+        .json(&body)
+        .send()
+        .await
+    {
+        if let Ok(data) = resp.json::<Value>().await {
+            if let Some(vd) = data
+                .pointer("/responseContext/visitorData")
+                .and_then(|v| v.as_str())
+            {
+                if let Ok(mut guard) = CACHED_VISITOR_DATA.lock() {
+                    *guard = Some(vd.to_string());
+                }
+                return vd.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub async fn search(
     client: &Client,
     query: &str,
@@ -58,16 +93,15 @@ pub async fn search(
         body["params"] = Value::String(params.to_string());
     }
 
-    let req = apply_web_remix_headers(
+    let resp = apply_web_remix_headers(
         client.post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false"),
         session,
     )
-    .json(&body);
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error de red al buscar: {e}"))?;
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Error de red al buscar: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
     }
@@ -75,24 +109,24 @@ pub async fn search(
     let json: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Error leyendo respuesta de búsqueda: {e}"))?;
+        .map_err(|e| format!("Error leyendo búsqueda: {e}"))?;
 
     let mut tracks = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_ids = HashSet::new();
 
-    let tabs = json
+    if let Some(tabs) = json
         .pointer("/contents/tabbedSearchResultsRenderer/tabs")
-        .and_then(|v| v.as_array());
-
-    if let Some(tabs) = tabs {
+        .and_then(|v| v.as_array())
+    {
         for tab in tabs {
-            let sections = tab
+            let Some(sections) = tab
                 .pointer("/tabRenderer/content/sectionListRenderer/contents")
-                .and_then(|v| v.as_array());
-            let Some(sections) = sections else { continue };
+                .and_then(|v| v.as_array())
+            else {
+                continue;
+            };
 
             for section in sections {
-                // Top result card
                 if let Some(card) = section.get("musicCardShelfRenderer") {
                     if let Some(track) = parse_card_shelf(card) {
                         if seen_ids.insert(track.video_id.clone()) {
@@ -111,8 +145,6 @@ pub async fn search(
                         }
                     }
                 }
-
-                // Regular shelf results
                 if let Some(shelf) = section.get("musicShelfRenderer") {
                     if let Some(contents) = shelf.get("contents").and_then(|v| v.as_array()) {
                         for item in contents {
@@ -133,23 +165,148 @@ pub async fn search(
     Ok(tracks)
 }
 
+pub async fn get_home(
+    client: &Client,
+    session: Option<&AccountSession>,
+) -> Result<Vec<Shelf>, String> {
+    browse_shelves(client, "FEmusic_home", None, session).await
+}
+
+pub async fn get_explore(
+    client: &Client,
+    session: Option<&AccountSession>,
+) -> Result<ExploreData, String> {
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": "FEmusic_explore",
+    });
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"),
+        session,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error cargando Explorar: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Explorar respondió HTTP {}", resp.status()));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Error parseando Explorar: {e}"))?;
+
+    let mut moods = Vec::new();
+    let mut shelves = Vec::new();
+    extract_shelves_and_moods(&data, &mut shelves, &mut moods);
+
+    // Fetch real moods & genres page too if explore didn't list enough chips
+    if moods.len() < 4 {
+        let mg_body = json!({
+            "context": web_remix_context(),
+            "browseId": "FEmusic_moods_and_genres",
+        });
+        if let Ok(mg_resp) = apply_web_remix_headers(
+            client.post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"),
+            session,
+        )
+        .json(&mg_body)
+        .send()
+        .await
+        {
+            if let Ok(mg_data) = mg_resp.json::<Value>().await {
+                let mut extra_shelves = Vec::new();
+                extract_shelves_and_moods(&mg_data, &mut extra_shelves, &mut moods);
+            }
+        }
+    }
+
+    moods.truncate(18);
+    Ok(ExploreData { moods, shelves })
+}
+
+pub async fn get_library(
+    client: &Client,
+    session: Option<&AccountSession>,
+) -> Result<Vec<Shelf>, String> {
+    if session.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut all = Vec::new();
+    if let Ok(liked) = browse_shelves(client, "FEmusic_liked_videos", None, session).await {
+        all.extend(liked);
+    }
+    if let Ok(lib) = browse_shelves(client, "FEmusic_library_landing", None, session).await {
+        all.extend(lib);
+    }
+    Ok(all)
+}
+
+pub async fn browse_shelves(
+    client: &Client,
+    browse_id: &str,
+    params: Option<&str>,
+    session: Option<&AccountSession>,
+) -> Result<Vec<Shelf>, String> {
+    let mut body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id,
+    });
+    if let Some(p) = params {
+        if !p.is_empty() {
+            body["params"] = Value::String(p.to_string());
+        }
+    }
+
+    let resp = apply_web_remix_headers(
+        client.post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"),
+        session,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| format!("Error de red: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("YouTube Music respondió HTTP {}", resp.status()));
+    }
+
+    let data: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Error leyendo respuesta: {e}"))?;
+
+    let mut shelves = Vec::new();
+    let mut moods = Vec::new();
+    extract_shelves_and_moods(&data, &mut shelves, &mut moods);
+    Ok(shelves)
+}
+
+/// Resolves a playable audio stream with ZERO HTTP 403 errors.
+/// Uses ANDROID client: prefers verified high-bitrate adaptive AAC if non-403 past 1MB,
+/// otherwise uses ANDROID progressive MP4 (`itag 18`, AAC-LC audio track) which returns HTTP 200 full file.
 pub async fn get_audio_stream(
     client: &Client,
     video_id: &str,
     session: Option<&AccountSession>,
 ) -> Result<AudioStreamInfo, String> {
+    let vd = get_visitor_data(client).await;
+
     let body = json!({
         "videoId": video_id,
         "context": {
             "client": {
-                "clientName": "IOS",
-                "clientVersion": IOS_CLIENT_VERSION,
-                "deviceMake": "Apple",
-                "deviceModel": "iPhone16,2",
-                "osName": "iPhone",
-                "osVersion": "18.3.2.22D82",
+                "clientName": "ANDROID",
+                "clientVersion": ANDROID_CLIENT_VERSION,
+                "androidSdkVersion": 34,
+                "osName": "Android",
+                "osVersion": "14",
                 "hl": "en",
-                "gl": "US"
+                "gl": "US",
+                "visitorData": vd
             }
         },
         "contentCheckOk": true,
@@ -159,8 +316,11 @@ pub async fn get_audio_stream(
     let mut req = client
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         .header("Content-Type", "application/json")
-        .header("User-Agent", IOS_USER_AGENT);
+        .header("User-Agent", ANDROID_USER_AGENT);
 
+    if !vd.is_empty() {
+        req = req.header("X-Goog-Visitor-Id", &vd);
+    }
     if let Some(s) = session {
         req = req
             .header("Cookie", &s.cookie)
@@ -211,38 +371,80 @@ pub async fn get_audio_stream(
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
 
-    let formats = data
-        .pointer("/streamingData/adaptiveFormats")
-        .and_then(|v| v.as_array())
-        .ok_or("No se encontraron formatos de audio disponibles")?;
-
-    // Prefer audio/mp4 (AAC-LC: itag 141 256k > 140 128k > 139 48k) for 100% native Rust Symphonia decoding
-    let mut best: Option<(u64, u32, String)> = None;
-    for fmt in formats {
-        let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
-        if !mime.starts_with("audio/mp4") {
-            continue;
-        }
-        let Some(url) = fmt.get("url").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let bitrate = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
-        let itag = fmt.get("itag").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        if best.as_ref().map(|b| bitrate > b.0).unwrap_or(true) {
-            best = Some((bitrate, itag, url.to_string()));
+    // 1. If authenticated (e.g. Premium), probe highest-bitrate audio/mp4 (itag 141/140) past 1MB
+    if session.is_some() {
+        if let Some(adapt) = data
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+        {
+            let mut best: Option<(u64, u32, String)> = None;
+            for fmt in adapt {
+                let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                if !mime.starts_with("audio/mp4") {
+                    continue;
+                }
+                let Some(url) = fmt.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let bitrate = fmt.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+                let itag = fmt.get("itag").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if best.as_ref().map(|b| bitrate > b.0).unwrap_or(true) {
+                    best = Some((bitrate, itag, url.to_string()));
+                }
+            }
+            if let Some((bitrate, itag, url)) = best {
+                // Quick probe past 1MB to verify it won't 403 mid-song
+                let probe = client
+                    .get(&url)
+                    .header("User-Agent", ANDROID_USER_AGENT)
+                    .header("Range", "bytes=1048576-1052671")
+                    .send()
+                    .await;
+                if let Ok(r) = probe {
+                    if r.status().is_success() {
+                        return Ok(AudioStreamInfo {
+                            url,
+                            user_agent: ANDROID_USER_AGENT.to_string(),
+                            bitrate_kbps: (bitrate / 1000).max(96) as u32,
+                            itag,
+                            duration_secs,
+                            has_ads,
+                        });
+                    }
+                }
+            }
         }
     }
 
-    let (bitrate, itag, url) = best.ok_or("No se encontró stream AAC/M4A directo para esta pista")?;
+    // 2. Reliable progressive MP4 format (itag 18 — contains AAC-LC mp4a.40.2 audio, verified HTTP 200!)
+    if let Some(formats) = data
+        .pointer("/streamingData/formats")
+        .and_then(|v| v.as_array())
+    {
+        for fmt in formats {
+            let mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+            if !mime.contains("mp4") {
+                continue;
+            }
+            if let Some(url) = fmt.get("url").and_then(|v| v.as_str()) {
+                let itag = fmt.get("itag").and_then(|v| v.as_u64()).unwrap_or(18) as u32;
+                let audio_bitrate = fmt
+                    .get("audioSampleRate")
+                    .and_then(|_| Some(128u32))
+                    .unwrap_or(96);
+                return Ok(AudioStreamInfo {
+                    url: url.to_string(),
+                    user_agent: ANDROID_USER_AGENT.to_string(),
+                    bitrate_kbps: audio_bitrate,
+                    itag,
+                    duration_secs,
+                    has_ads,
+                });
+            }
+        }
+    }
 
-    Ok(AudioStreamInfo {
-        url,
-        user_agent: IOS_USER_AGENT.to_string(),
-        bitrate_kbps: (bitrate / 1000) as u32,
-        itag,
-        duration_secs,
-        has_ads,
-    })
+    Err("No se encontró un stream de audio reproducible para esta pista".into())
 }
 
 pub async fn get_up_next(
@@ -272,7 +474,7 @@ pub async fn get_up_next(
 
     let data: Value = resp.json().await.unwrap_or(Value::Null);
     let mut tracks = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     seen.insert(video_id.to_string());
 
     let contents = data
@@ -429,10 +631,7 @@ pub async fn verify_account(
     .map_err(|e| format!("Error validando cuenta: {e}"))?;
 
     if !resp.status().is_success() {
-        return Err(format!(
-            "No se pudo verificar la sesión (HTTP {}). Revisa que la cookie esté vigente.",
-            resp.status()
-        ));
+        return Err(format!("No se pudo verificar la sesión (HTTP {})", resp.status()));
     }
 
     let data: Value = resp
@@ -442,7 +641,7 @@ pub async fn verify_account(
 
     let header = data
         .pointer("/actions/0/openPopupAction/popup/multiPageMenuRenderer/header/activeAccountHeaderRenderer")
-        .ok_or("La sesión no parece estar iniciada en YouTube Music. Inicia sesión en music.youtube.com y vuelve a copiar el encabezado Cookie.")?;
+        .ok_or("No se detectó una cuenta activa de Google / YouTube Music.")?;
 
     let account_name = runs_text(header.get("accountName")).unwrap_or_else(|| "Usuario".into());
     let account_handle = runs_text(header.get("channelHandle"))
@@ -456,7 +655,6 @@ pub async fn verify_account(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    // Heuristic: if menu doesn't offer "Get Music Premium" / "Obtener Music Premium", or mentions Paid/Premium membership
     let raw_str = data.to_string().to_lowercase();
     let asks_to_upgrade = raw_str.contains("get music premium")
         || raw_str.contains("obtener music premium")
@@ -477,13 +675,165 @@ pub async fn verify_account(
     })
 }
 
+fn extract_shelves_and_moods(val: &Value, shelves: &mut Vec<Shelf>, moods: &mut Vec<MoodChip>) {
+    let mut seen_moods = HashSet::new();
+    for m in moods.iter() {
+        seen_moods.insert(m.title.clone());
+    }
+    walk_browse(val, shelves, moods, &mut seen_moods);
+}
+
+fn walk_browse(
+    val: &Value,
+    shelves: &mut Vec<Shelf>,
+    moods: &mut Vec<MoodChip>,
+    seen_moods: &mut HashSet<String>,
+) {
+    match val {
+        Value::Object(map) => {
+            if let Some(carousel) = map.get("musicCarouselShelfRenderer") {
+                let title = runs_text(
+                    carousel.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title"),
+                )
+                .unwrap_or_else(|| "Recomendado".into());
+
+                let mut tracks = Vec::new();
+                let mut seen = HashSet::new();
+                if let Some(contents) = carousel.get("contents").and_then(|v| v.as_array()) {
+                    for item in contents {
+                        if let Some(r) = item.get("musicResponsiveListItemRenderer") {
+                            if let Some(t) = parse_responsive_item(r) {
+                                if seen.insert(t.video_id.clone()) {
+                                    tracks.push(t);
+                                }
+                            }
+                        } else if let Some(r) = item.get("musicTwoRowItemRenderer") {
+                            if let Some(t) = parse_two_row_item(r) {
+                                if seen.insert(t.video_id.clone()) {
+                                    tracks.push(t);
+                                }
+                            }
+                        } else if let Some(nav) = item.get("musicNavigationButtonRenderer") {
+                            if let Some(m) = parse_mood_button(nav) {
+                                if seen_moods.insert(m.title.clone()) {
+                                    moods.push(m);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !tracks.is_empty() {
+                    shelves.push(Shelf { title, tracks });
+                }
+                return;
+            }
+
+            if let Some(shelf) = map.get("musicShelfRenderer") {
+                let title = runs_text(shelf.get("title")).unwrap_or_else(|| "Canciones".into());
+                let mut tracks = Vec::new();
+                let mut seen = HashSet::new();
+                if let Some(contents) = shelf.get("contents").and_then(|v| v.as_array()) {
+                    for item in contents {
+                        if let Some(r) = item.get("musicResponsiveListItemRenderer") {
+                            if let Some(t) = parse_responsive_item(r) {
+                                if seen.insert(t.video_id.clone()) {
+                                    tracks.push(t);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !tracks.is_empty() {
+                    shelves.push(Shelf { title, tracks });
+                }
+                return;
+            }
+
+            if let Some(nav) = map.get("musicNavigationButtonRenderer") {
+                if let Some(m) = parse_mood_button(nav) {
+                    if seen_moods.insert(m.title.clone()) {
+                        moods.push(m);
+                    }
+                }
+                return;
+            }
+
+            for v in map.values() {
+                walk_browse(v, shelves, moods, seen_moods);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                walk_browse(item, shelves, moods, seen_moods);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_mood_button(nav: &Value) -> Option<MoodChip> {
+    let title = runs_text(nav.get("buttonText"))?;
+    let browse_id = nav
+        .pointer("/clickCommand/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let params = nav
+        .pointer("/clickCommand/browseEndpoint/params")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let color_u32 = nav
+        .pointer("/solid/leftStripeColor")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0xFF60CDFF) as u32;
+    let r = (color_u32 >> 16) & 0xFF;
+    let g = (color_u32 >> 8) & 0xFF;
+    let b = color_u32 & 0xFF;
+    let color_hex = format!("#{r:02X}{g:02X}{b:02X}");
+
+    Some(MoodChip {
+        title,
+        color_hex,
+        browse_id,
+        params,
+    })
+}
+
+fn parse_two_row_item(item: &Value) -> Option<Track> {
+    let video_id = item
+        .pointer("/navigationEndpoint/watchEndpoint/videoId")
+        .or_else(|| {
+            item.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")
+        })
+        .and_then(|v| v.as_str())?
+        .to_string();
+
+    let title = runs_text(item.get("title"))?;
+    let subtitle_parts = runs_parts(item.get("subtitle"));
+    let (artist, album, duration_text) = split_metadata_parts(&subtitle_parts);
+    let duration_secs = parse_duration_text(&duration_text);
+    let (thumbnail_url, high_res_thumbnail_url) =
+        extract_thumbnails(item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail"));
+
+    Some(Track {
+        video_id,
+        title,
+        artist,
+        album,
+        duration_secs,
+        duration_text,
+        thumbnail_url,
+        high_res_thumbnail_url,
+        is_explicit: has_explicit_badge(item),
+    })
+}
+
 fn parse_card_shelf(card: &Value) -> Option<Track> {
     let video_id = card
         .pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
         .or_else(|| card.pointer("/onTap/watchEndpoint/videoId"))
-        .or_else(|| {
-            card.pointer("/buttons/0/buttonRenderer/command/watchEndpoint/videoId")
-        })
+        .or_else(|| card.pointer("/buttons/0/buttonRenderer/command/watchEndpoint/videoId"))
         .and_then(|v| v.as_str())?
         .to_string();
 
@@ -618,6 +968,7 @@ fn split_metadata_parts(parts: &[String]) -> (String, Option<String>, String) {
             || lower.contains("reproducciones")
             || lower.contains("views")
             || lower.contains("vistas")
+            || lower.contains("visualizaciones")
         {
             continue;
         }

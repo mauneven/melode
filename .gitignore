@@ -1,12 +1,23 @@
+# Rust
 /target
+/core/target
 Cargo.lock
+
+# .NET / WinUI 3
+/app/bin
+/app/obj
+*.user
+*.suo
 *.pdb
+
+# Packaging & secrets
 *.msix
 *.appx
 *.pfx
 *.cer
+.env
+session.dpapi
+session.dat
 .DS_Store
 Thumbs.db
 *.log
-.env
-session.dat
