@@ -182,4 +182,51 @@ public class CoreBridgeIntegrationTests
         Assert.Equal(4, QueueHelper.ComputePrevIndex(5, 0, 1));
         Assert.Equal(2, QueueHelper.ComputePrevIndex(5, 3, 0));
     }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public void WheelScrollMath_ClientToDip_IsExactAcrossAllDpiScales(double dpiScale)
+    {
+        double xamlW = 1340.0;
+        double xamlH = 840.0;
+        int clientW = (int)Math.Round(xamlW * dpiScale);
+        int clientH = (int)Math.Round(xamlH * dpiScale);
+
+        // Right-panel center (900, 420 DIPs) scaled by DPI must map back to exact (900, 420) DIPs
+        var (rx, ry) = WheelScrollMath.ClientToDip(
+            (int)Math.Round(900.0 * dpiScale),
+            (int)Math.Round(420.0 * dpiScale),
+            clientW, clientH, xamlW, xamlH);
+        Assert.InRange(rx, 899.0, 901.0);
+        Assert.InRange(ry, 419.0, 421.0);
+
+        // Left-panel center (200, 420 DIPs) must map back to exact (200, 420) DIPs
+        var (lx, ly) = WheelScrollMath.ClientToDip(
+            (int)Math.Round(200.0 * dpiScale),
+            (int)Math.Round(420.0 * dpiScale),
+            clientW, clientH, xamlW, xamlH);
+        Assert.InRange(lx, 199.0, 201.0);
+        Assert.InRange(ly, 419.0, 421.0);
+    }
+
+    [Fact]
+    public void WheelScrollMath_AccumulatesAndReversesCleanly()
+    {
+        // Fast scroll down accumulates smoothly
+        double y1 = WheelScrollMath.ComputeNextOffset(0, 0, 500, -120, 1000, 100);
+        Assert.Equal(100, y1);
+        double y2 = WheelScrollMath.ComputeNextOffset(20, y1, 40, -120, 1000, 100);
+        Assert.Equal(200, y2);
+
+        // Immediate direction reversal starts from live offset instead of overshooting
+        double yRev = WheelScrollMath.ComputeNextOffset(120, 200, 40, 120, 1000, 100);
+        Assert.Equal(20, yRev);
+
+        // Clamps cleanly at 0 and maxScroll
+        Assert.Equal(0, WheelScrollMath.ComputeNextOffset(20, 20, 500, 240, 1000, 100));
+        Assert.Equal(1000, WheelScrollMath.ComputeNextOffset(950, 950, 500, -240, 1000, 100));
+    }
 }

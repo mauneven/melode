@@ -117,16 +117,25 @@ public sealed partial class MainWindow : Window
     private SystemMediaTransportControls? _smtc;
     private WheelScrollRouter? _wheelRouter;
 
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
     public MainWindow()
     {
         this.InitializeComponent();
 
-        // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar + App Icon
+        // 1. Authentic Windows 11 Mica Alt + Integrated Tall TitleBar + DPI-Aware Window Size + App Icon
         SystemBackdrop = new MicaBackdrop { Kind = MicaKind.BaseAlt };
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBarDragRegion);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        AppWindow.Resize(new SizeInt32(1340, 840));
+        var mainHwnd = WindowNative.GetWindowHandle(this);
+        uint winDpi = GetDpiForWindow(mainHwnd);
+        double dpiScale = winDpi > 0 ? winDpi / 96.0 : 1.0;
+        var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        int initWinW = Math.Min((int)Math.Round(1340 * dpiScale), (int)(workArea.Width * 0.92));
+        int initWinH = Math.Min((int)Math.Round(840 * dpiScale), (int)(workArea.Height * 0.92));
+        AppWindow.Resize(new SizeInt32(Math.Max(640, initWinW), Math.Max(520, initWinH)));
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "Melos.ico");
         if (File.Exists(iconPath))
             AppWindow.SetIcon(iconPath);
@@ -151,12 +160,8 @@ public sealed partial class MainWindow : Window
         SeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
         SeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(SeekSlider_PointerReleased), true);
 
-        // Deterministic Win32 WM_MOUSEWHEEL router (guarantees smooth, isolated, bidirectional scrolling on every panel!)
-        var mainHwnd = WindowNative.GetWindowHandle(this);
+        // Automatic, DPI-invariant Win32 + WinUI 3 mouse-wheel & touchpad scroll router
         _wheelRouter = new WheelScrollRouter(mainHwnd, () => Content);
-        _wheelRouter.Register(QueueScrollView, () => LeftSidebarGrid.Visibility == Visibility.Visible && QueueStage.Visibility == Visibility.Visible);
-        _wheelRouter.Register(LyricsScrollView, () => LeftSidebarGrid.Visibility == Visibility.Visible && LyricsStage.Visibility == Visibility.Visible);
-        _wheelRouter.Register(MainContentScroll, () => RightWorkspaceGrid.Visibility == Visibility.Visible);
 
         Activated += (_, _) => _wheelRouter?.AttachToWindowTree();
         if (Content is FrameworkElement rootFe)
@@ -203,6 +208,7 @@ public sealed partial class MainWindow : Window
     {
         if (!_initialized || e.NewSize.Width <= 0) return;
         _windowWidth = e.NewSize.Width;
+        _wheelRouter?.AttachToWindowTree();
         ApplyResponsiveLayout(_windowWidth);
     }
 
