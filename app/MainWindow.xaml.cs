@@ -10,10 +10,10 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.Media;
 using Windows.Storage.Streams;
@@ -47,13 +47,15 @@ public sealed partial class MainWindow : Window
     private double _resizeStartX;
     private double _resizeStartWidth;
 
-    // Dedicated off-screen Premium 256 kbps audio window (zero overlap/interference with MainWindow!)
+    // Dedicated off-screen Premium 256 kbps audio window (push model — zero UI-thread IPC polling!)
     private PremiumAudioWindow? _premiumWindow;
     private bool _usePremiumWebAudio;
-    private bool _premiumPollBusy;
     private bool _premiumEndedHandled;
     private string? _premiumActiveVideoId;
     private string _lastLoggedAfmt = string.Empty;
+    private double _premiumLastPos;
+    private long _premiumLastTick;
+    private long _playGeneration;
 
     // Instant live search debounce
     private CancellationTokenSource? _suggestCts;
@@ -70,15 +72,28 @@ public sealed partial class MainWindow : Window
     private readonly List<LyricRowVisual> _lyricControls = new();
     private int _activeLyricIndex = -1;
 
-    // Single active track-change storyboards + duplicate-play guard + queue drag state
+    // Single active track-change storyboards + duplicate-play guard + in-place queue drag state
     private Storyboard? _trackMetaStoryboard;
     private Storyboard? _coverRevealStoryboard;
     private string? _lastPlayedVideoId;
     private DateTime _lastPlayedAt = DateTime.MinValue;
     private string? _activeCollectionBrowseId;
     private CollectionDetailDto? _activeCollection;
-    private int _dragQueueFromIndex = -1;
     private bool _queueRenderPending;
+    private readonly List<QueueRowVisual> _queueRows = new();
+    private int _dragIndex = -1;
+    private int _dragCurrentSlot = -1;
+    private bool _dragMoved;
+    private double _dragStartY;
+    private double _dragRowStride = 58.0;
+    private Border? _dragElement;
+
+    private sealed record QueueRowVisual(
+        TrackDto Track,
+        Border Card,
+        Border ActiveBar,
+        TextBlock TitleText,
+        TranslateTransform Transform);
 
     private sealed record LyricRowVisual(
         Button Button,
@@ -137,8 +152,8 @@ public sealed partial class MainWindow : Window
         UpdateAccountUi();
         _ = LoadHomeAsync();
 
-        // Smooth 30 FPS poll timer for Rust WASAPI + Premium 256 kbps host + synced lyrics
-        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        // Lightweight 10 Hz timer (local Stopwatch interpolation for Premium push audio; Rust poll only when active)
+        _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
 
@@ -209,7 +224,11 @@ public sealed partial class MainWindow : Window
 
     private PremiumAudioWindow GetOrCreatePremiumWindow()
     {
-        _premiumWindow ??= new PremiumAudioWindow();
+        if (_premiumWindow is null)
+        {
+            _premiumWindow = new PremiumAudioWindow();
+            _premiumWindow.StateReceived += OnPremiumStateReceived;
+        }
         return _premiumWindow;
     }
 
@@ -446,70 +465,82 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
-    // ==================== 30 FPS POLL (RUST WASAPI OR PREMIUM 256 KBPS HOST) ====================
-    private async void PollTimer_Tick(object? sender, object e)
+    // ==================== ZERO-FREEZE PUSH UPDATES + 10 HZ LOCAL INTERPOLATION ====================
+    private void OnPremiumStateReceived(PremiumAudioStateDto st)
     {
-        if (_usePremiumWebAudio && _premiumActiveVideoId is not null && _premiumWindow is not null)
+        if (!_usePremiumWebAudio || _currentTrack is null) return;
+        // STRICT TRACK SYNC: Ignore any event that doesn't match the exact song currently on screen!
+        if (string.IsNullOrEmpty(st.VideoId) || st.VideoId != _currentTrack.VideoId) return;
+
+        var qualityLabel = AudioQualityHelper.ParseAudioFormatLabel(st.Afmt);
+        if (!string.IsNullOrEmpty(st.Afmt) && st.Afmt != _lastLoggedAfmt)
         {
-            if (_premiumPollBusy) return;
-            _premiumPollBusy = true;
-            try
+            _lastLoggedAfmt = st.Afmt;
+            AudioQualityHelper.LogDiagnostic($"Active Premium stream [{st.VideoId}] afmt='{st.Afmt}' => '{qualityLabel}'");
+        }
+
+        var mappedStatus = st.Ended ? "paused" : st.Status;
+        if (mappedStatus != _playbackStatus)
+        {
+            _playbackStatus = mappedStatus;
+            UpdateTransportUi(mappedStatus, qualityLabel, null);
+            UpdateSmtcStatus(_playbackStatus);
+        }
+        else if (!string.IsNullOrEmpty(qualityLabel) && QualityPillText.Text != qualityLabel)
+        {
+            QualityPillText.Text = qualityLabel;
+            QualityPill.Visibility = Visibility.Visible;
+        }
+
+        if (st.Dur > 0.5)
+        {
+            _durationSecs = st.Dur;
+            if (!_isDraggingSeek)
             {
-                var st = await _premiumWindow.PollStateAsync();
-                if (st is not null)
-                {
-                    var qualityLabel = AudioQualityHelper.ParseAudioFormatLabel(st.Afmt);
-                    if (!string.IsNullOrEmpty(st.Afmt) && st.Afmt != _lastLoggedAfmt)
-                    {
-                        _lastLoggedAfmt = st.Afmt;
-                        AudioQualityHelper.LogDiagnostic($"Active Premium stream afmt='{st.Afmt}' => '{qualityLabel}'");
-                    }
-
-                    var mappedStatus = st.Ended ? "paused" : st.Status;
-                    if (mappedStatus != _playbackStatus)
-                    {
-                        _playbackStatus = mappedStatus;
-                        UpdateTransportUi(mappedStatus, qualityLabel, null);
-                        UpdateSmtcStatus(_playbackStatus);
-                    }
-                    else if (!string.IsNullOrEmpty(qualityLabel) && QualityPillText.Text != qualityLabel)
-                    {
-                        QualityPillText.Text = qualityLabel;
-                        QualityPill.Visibility = Visibility.Visible;
-                    }
-
-                    if (st.Dur > 0.5)
-                    {
-                        _durationSecs = st.Dur;
-                        if (!_isDraggingSeek)
-                        {
-                            SeekSlider.Maximum = _durationSecs;
-                            TotalTimeText.Text = FormatTime(_durationSecs);
-                        }
-                    }
-
-                    if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
-                    {
-                        SeekSlider.Value = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
-                        CurrentTimeText.Text = FormatTime(st.Pos);
-                    }
-
-                    if (_syncedLines.Count > 0 && !_isDraggingSeek)
-                        UpdateActiveLyricLine(st.Pos);
-
-                    if (st.Ended && !_premiumEndedHandled)
-                    {
-                        _premiumEndedHandled = true;
-                        HandleTrackEnded();
-                    }
-                }
+                SeekSlider.Maximum = _durationSecs;
+                TotalTimeText.Text = FormatTime(_durationSecs);
             }
-            catch { }
-            finally { _premiumPollBusy = false; }
+        }
+
+        _premiumLastPos = st.Pos;
+        _premiumLastTick = Stopwatch.GetTimestamp();
+
+        if (!_isDraggingSeek && (mappedStatus == "playing" || mappedStatus == "paused"))
+        {
+            SeekSlider.Value = Math.Clamp(st.Pos, 0, Math.Max(1, _durationSecs));
+            CurrentTimeText.Text = FormatTime(st.Pos);
+        }
+
+        if (_syncedLines.Count > 0 && !_isDraggingSeek)
+            UpdateActiveLyricLine(st.Pos);
+
+        if (st.Ended && !_premiumEndedHandled)
+        {
+            _premiumEndedHandled = true;
+            HandleTrackEnded();
+        }
+    }
+
+    private void PollTimer_Tick(object? sender, object e)
+    {
+        // 1. Premium push mode: ZERO WebView2 IPC calls! Just interpolate smoothly between 4 Hz push updates.
+        if (_usePremiumWebAudio)
+        {
+            if (_playbackStatus == "playing" && !_isDraggingSeek && _premiumLastTick > 0)
+            {
+                double elapsed = (Stopwatch.GetTimestamp() - _premiumLastTick) / (double)Stopwatch.Frequency;
+                double interpPos = Math.Clamp(_premiumLastPos + Math.Clamp(elapsed, 0, 1.0), 0, Math.Max(1, _durationSecs));
+                SeekSlider.Value = interpPos;
+                CurrentTimeText.Text = FormatTime(interpPos);
+                if (_syncedLines.Count > 0)
+                    UpdateActiveLyricLine(interpPos);
+            }
             return;
         }
 
-        // Native Rust WASAPI poll
+        // 2. Native Rust WASAPI mode: do NOTHING when stopped/idle (0 FFI overhead!)
+        if (_currentTrack is null && _playbackStatus == "stopped") return;
+
         var snap = CoreBridge.GetPlaybackState();
 
         if (snap.Status != _playbackStatus)
@@ -1653,7 +1684,11 @@ public sealed partial class MainWindow : Window
         };
         if (item.Kind == "track" && !string.IsNullOrEmpty(item.VideoId))
         {
-            btn.ContextFlyout = BuildTrackContextFlyout(item.ToTrack(), null);
+            btn.RightTapped += (s, args) =>
+            {
+                var flyout = BuildTrackContextFlyout(item.ToTrack(), null);
+                flyout.ShowAt(btn, args.GetPosition(btn));
+            };
         }
         btn.Click += (_, _) =>
         {
@@ -1772,8 +1807,12 @@ public sealed partial class MainWindow : Window
             IsTabStop = false,
             Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            BorderThickness = new Thickness(1),
-            ContextFlyout = BuildTrackContextFlyout(track, editablePlaylistId)
+            BorderThickness = new Thickness(1)
+        };
+        rowBtn.RightTapped += (s, args) =>
+        {
+            var flyout = BuildTrackContextFlyout(track, editablePlaylistId);
+            flyout.ShowAt(rowBtn, args.GetPosition(rowBtn));
         };
         rowBtn.Click += (_, _) => onClick();
         return rowBtn;
@@ -1899,7 +1938,7 @@ public sealed partial class MainWindow : Window
         return flyout;
     }
 
-    // ==================== MODERN ZERO-OVERLAP QUEUE PANEL & DRAG-DROP REORDER ====================
+    // ==================== IN-PLACE ZERO-OVERLAP QUEUE PANEL & SMOOTH POINTER REORDER ====================
     private void SyncQueueIndexAndRender()
     {
         if (_currentTrack is not null)
@@ -1933,33 +1972,57 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private void UpdateQueueActiveHighlight()
+    {
+        if (_queueRows.Count != _queue.Count)
+        {
+            SyncQueueIndexAndRender();
+            return;
+        }
+        for (int i = 0; i < _queueRows.Count; i++)
+        {
+            var row = _queueRows[i];
+            bool isCurrent = i == _queueIndex;
+            row.ActiveBar.Opacity = isCurrent ? 1.0 : 0.0;
+            row.Card.Background = (Brush)Application.Current.Resources[
+                isCurrent ? "SolidBackgroundFillColorTertiaryBrush" : "SolidBackgroundFillColorSecondaryBrush"];
+            row.Card.BorderBrush = (Brush)Application.Current.Resources[
+                isCurrent ? "AccentFillColorDefaultBrush" : "CardStrokeColorDefaultBrush"];
+            row.TitleText.Foreground = (Brush)Application.Current.Resources[
+                isCurrent ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+        }
+    }
+
+    private static void AnimateTranslateY(TranslateTransform tr, double toY, int ms = 140)
+    {
+        var anim = new DoubleAnimation
+        {
+            To = toY,
+            Duration = new Duration(TimeSpan.FromMilliseconds(ms)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        var sb = new Storyboard();
+        Storyboard.SetTarget(anim, tr);
+        Storyboard.SetTargetProperty(anim, "Y");
+        sb.Children.Add(anim);
+        sb.Begin();
+    }
+
     private void RenderQueuePanel()
     {
         if (QueueItemsPanel is null) return;
         QueueItemsPanel.Children.Clear();
+        _queueRows.Clear();
+        _dragIndex = -1;
+        _dragCurrentSlot = -1;
+        _dragMoved = false;
+        _dragElement = null;
 
         for (int i = 0; i < _queue.Count; i++)
         {
             int idx = i;
             var track = _queue[i];
             bool isCurrent = idx == _queueIndex;
-
-            var topDropLine = new Border
-            {
-                Height = 2,
-                CornerRadius = new CornerRadius(1),
-                Margin = new Thickness(6, 0, 6, 2),
-                Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
-                Opacity = 0
-            };
-            var bottomDropLine = new Border
-            {
-                Height = 2,
-                CornerRadius = new CornerRadius(1),
-                Margin = new Thickness(6, 2, 6, 0),
-                Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
-                Opacity = 0
-            };
 
             var rowGrid = new Grid { ColumnSpacing = 10, HorizontalAlignment = HorizontalAlignment.Stretch };
             rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
@@ -1994,17 +2057,18 @@ public sealed partial class MainWindow : Window
                 };
             }
 
-            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
-            textStack.Children.Add(new TextBlock
+            var titleText = new TextBlock
             {
                 Text = track.Title,
                 Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
-                Foreground = isCurrent
-                    ? (Brush)Application.Current.Resources["AccentTextFillColorPrimaryBrush"]
-                    : (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+                Foreground = (Brush)Application.Current.Resources[
+                    isCurrent ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"],
                 MaxLines = 1,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            };
+
+            var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+            textStack.Children.Add(titleText);
             textStack.Children.Add(new TextBlock
             {
                 Text = track.Artist,
@@ -2042,22 +2106,7 @@ public sealed partial class MainWindow : Window
             rowGrid.Children.Add(durText);
             rowGrid.Children.Add(gripIcon);
 
-            // Context menu with "Remove from queue"
-            var flyout = BuildTrackContextFlyout(track, null);
-            flyout.Items.Add(new MenuFlyoutSeparator());
-            var rem = new MenuFlyoutItem
-            {
-                Text = L10n.Get("ctx_remove_queue"),
-                Icon = new FontIcon { Glyph = "\uE711" }
-            };
-            rem.Click += (_, _) =>
-            {
-                int removeAt = _queue.IndexOf(track);
-                if (removeAt >= 0) _queue.RemoveAt(removeAt);
-            };
-            flyout.Items.Add(rem);
-
-            // 100% opaque Fluent card (never bleeds through or overlaps other tracks while dragging!)
+            var translate = new TranslateTransform();
             var cardBorder = new Border
             {
                 Background = (Brush)Application.Current.Resources[
@@ -2067,98 +2116,142 @@ public sealed partial class MainWindow : Window
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(6, 7, 10, 7),
-                ContextFlyout = flyout,
+                RenderTransform = translate,
                 Child = rowGrid
             };
 
-            var wrapper = new StackPanel
+            // Lazy right-click menu (0 ms cost during render!)
+            cardBorder.RightTapped += (s, args) =>
             {
-                Spacing = 0,
-                CanDrag = true,
-                AllowDrop = true,
-                Background = new SolidColorBrush(Colors.Transparent)
+                var flyout = BuildTrackContextFlyout(track, null);
+                flyout.Items.Add(new MenuFlyoutSeparator());
+                var rem = new MenuFlyoutItem
+                {
+                    Text = L10n.Get("ctx_remove_queue"),
+                    Icon = new FontIcon { Glyph = "\uE711" }
+                };
+                rem.Click += (_, _) =>
+                {
+                    int removeAt = _queue.IndexOf(track);
+                    if (removeAt >= 0) _queue.RemoveAt(removeAt);
+                };
+                flyout.Items.Add(rem);
+                flyout.ShowAt(cardBorder, args.GetPosition(cardBorder));
             };
-            wrapper.Children.Add(topDropLine);
-            wrapper.Children.Add(cardBorder);
-            wrapper.Children.Add(bottomDropLine);
 
-            wrapper.PointerEntered += (_, _) =>
+            cardBorder.PointerEntered += (_, _) =>
             {
-                if (!isCurrent)
+                if (_dragElement is null && idx != _queueIndex)
                     cardBorder.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"];
             };
-            wrapper.PointerExited += (_, _) =>
+            cardBorder.PointerExited += (_, _) =>
             {
-                if (!isCurrent)
+                if (_dragElement is null && idx != _queueIndex)
                     cardBorder.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorSecondaryBrush"];
             };
-            wrapper.Tapped += (_, _) =>
+
+            // Pure in-place vertical drag-reorder (NO OS floating ghost, NO overlap, strictly inside queue column!)
+            cardBorder.PointerPressed += (s, args) =>
             {
-                var currentIdx = _queue.IndexOf(track);
-                if (currentIdx >= 0)
+                var pt = args.GetCurrentPoint(QueueItemsPanel);
+                if (!pt.Properties.IsLeftButtonPressed) return;
+
+                _dragIndex = idx;
+                _dragCurrentSlot = idx;
+                _dragMoved = false;
+                _dragStartY = pt.Position.Y;
+                _dragRowStride = Math.Max(48.0, cardBorder.ActualHeight + QueueItemsPanel.Spacing);
+                _dragElement = cardBorder;
+                cardBorder.CapturePointer(args.Pointer);
+            };
+
+            cardBorder.PointerMoved += (s, args) =>
+            {
+                if (_dragElement != cardBorder || _dragIndex < 0) return;
+
+                double curY = args.GetCurrentPoint(QueueItemsPanel).Position.Y;
+                double rawDelta = curY - _dragStartY;
+
+                if (!_dragMoved && Math.Abs(rawDelta) < 6.0) return;
+                if (!_dragMoved)
                 {
-                    _queueIndex = currentIdx;
-                    SyncQueueIndexAndRender();
-                    _ = PlayTrackAsync(track, resetQueue: false);
+                    _dragMoved = true;
+                    Canvas.SetZIndex(cardBorder, 100);
+                    cardBorder.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"];
+                    cardBorder.BorderBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"];
+                }
+
+                double minDelta = -_dragIndex * _dragRowStride;
+                double maxDelta = (_queueRows.Count - 1 - _dragIndex) * _dragRowStride;
+                double clampedDelta = Math.Clamp(rawDelta, minDelta, maxDelta);
+                translate.Y = clampedDelta;
+
+                int newSlot = Math.Clamp(
+                    _dragIndex + (int)Math.Round(clampedDelta / _dragRowStride),
+                    0,
+                    _queueRows.Count - 1);
+
+                if (newSlot != _dragCurrentSlot)
+                {
+                    _dragCurrentSlot = newSlot;
+                    for (int k = 0; k < _queueRows.Count; k++)
+                    {
+                        if (k == _dragIndex) continue;
+                        double targetY = 0;
+                        if (newSlot > _dragIndex && k > _dragIndex && k <= newSlot)
+                            targetY = -_dragRowStride;
+                        else if (newSlot < _dragIndex && k >= newSlot && k < _dragIndex)
+                            targetY = _dragRowStride;
+                        AnimateTranslateY(_queueRows[k].Transform, targetY, 130);
+                    }
                 }
             };
 
-            wrapper.DragStarting += (s, args) =>
+            void FinishPointerInteraction(bool isCancel)
             {
-                _dragQueueFromIndex = idx;
-                args.Data.RequestedOperation = DataPackageOperation.Move;
-                args.Data.SetText(idx.ToString());
-                cardBorder.Opacity = 0.40;
-            };
-            wrapper.DropCompleted += (_, _) =>
-            {
-                cardBorder.Opacity = 1.0;
-                _dragQueueFromIndex = -1;
-                topDropLine.Opacity = 0;
-                bottomDropLine.Opacity = 0;
-            };
-            wrapper.DragOver += (s, args) =>
-            {
-                if (_dragQueueFromIndex < 0 || _dragQueueFromIndex == idx)
+                if (_dragElement != cardBorder) return;
+                int from = _dragIndex;
+                int to = _dragCurrentSlot;
+                bool moved = _dragMoved;
+
+                _dragElement = null;
+                _dragIndex = -1;
+                _dragCurrentSlot = -1;
+                _dragMoved = false;
+                cardBorder.ReleasePointerCaptures();
+                Canvas.SetZIndex(cardBorder, 0);
+
+                if (!moved && !isCancel)
                 {
-                    args.AcceptedOperation = DataPackageOperation.None;
-                    topDropLine.Opacity = 0;
-                    bottomDropLine.Opacity = 0;
+                    // Clean click -> play track without rebuilding the entire queue DOM!
+                    var playIdx = _queue.IndexOf(track);
+                    if (playIdx >= 0)
+                    {
+                        _queueIndex = playIdx;
+                        UpdateQueueActiveHighlight();
+                        _ = PlayTrackAsync(track, resetQueue: false);
+                    }
                     return;
                 }
-                args.AcceptedOperation = DataPackageOperation.Move;
-                args.DragUIOverride.IsCaptionVisible = false;
-                args.DragUIOverride.IsGlyphVisible = false;
-                var pos = args.GetPosition(wrapper);
-                bool insertBefore = pos.Y < wrapper.ActualHeight / 2.0;
-                topDropLine.Opacity = insertBefore ? 1.0 : 0.0;
-                bottomDropLine.Opacity = insertBefore ? 0.0 : 1.0;
-            };
-            wrapper.DragLeave += (_, _) =>
-            {
-                topDropLine.Opacity = 0;
-                bottomDropLine.Opacity = 0;
-            };
-            wrapper.Drop += (s, args) =>
-            {
-                topDropLine.Opacity = 0;
-                bottomDropLine.Opacity = 0;
-                int from = _dragQueueFromIndex;
-                _dragQueueFromIndex = -1;
-                if (from < 0 || from >= _queue.Count || from == idx) return;
 
-                var pos = args.GetPosition(wrapper);
-                bool insertBefore = pos.Y < wrapper.ActualHeight / 2.0;
-                int target = insertBefore ? idx : idx + 1;
-                if (from < target) target--;
-                target = Math.Clamp(target, 0, _queue.Count - 1);
-                if (from != target)
+                if (moved && !isCancel && from >= 0 && to >= 0 && from < _queue.Count && to < _queue.Count && from != to)
                 {
-                    _queue.Move(from, target);
+                    _queue.Move(from, to);
                 }
-            };
+                else
+                {
+                    // Smooth snap back into original slot
+                    foreach (var r in _queueRows)
+                        AnimateTranslateY(r.Transform, 0, 120);
+                    UpdateQueueActiveHighlight();
+                }
+            }
 
-            QueueItemsPanel.Children.Add(wrapper);
+            cardBorder.PointerReleased += (_, _) => FinishPointerInteraction(isCancel: false);
+            cardBorder.PointerCaptureLost += (_, _) => FinishPointerInteraction(isCancel: true);
+
+            QueueItemsPanel.Children.Add(cardBorder);
+            _queueRows.Add(new QueueRowVisual(track, cardBorder, activeBar, titleText, translate));
         }
     }
 
@@ -2325,6 +2418,7 @@ public sealed partial class MainWindow : Window
             return;
         _lastPlayedVideoId = track.VideoId;
         _lastPlayedAt = now;
+        long playGen = ++_playGeneration;
 
         _currentTrack = track;
         _durationSecs = track.DurationSecs > 0 ? track.DurationSecs : 1;
@@ -2342,8 +2436,12 @@ public sealed partial class MainWindow : Window
             _queue.Clear();
             _queue.Add(track);
             _queueIndex = 0;
+            SyncQueueIndexAndRender();
         }
-        SyncQueueIndexAndRender();
+        else
+        {
+            UpdateQueueActiveHighlight();
+        }
 
         TrackTitleText.Text = track.Title;
         TrackArtistText.Text = track.Artist;
@@ -2408,17 +2506,22 @@ public sealed partial class MainWindow : Window
             _usePremiumWebAudio = true;
             _premiumEndedHandled = false;
             _premiumActiveVideoId = track.VideoId;
+            _premiumLastPos = 0;
+            _premiumLastTick = 0;
             _lastLoggedAfmt = string.Empty;
             _playbackStatus = "loading";
             UpdateTransportUi("loading", "256 kbps", null);
 
             var host = GetOrCreatePremiumWindow();
             bool ready = await host.EnsureReadyAsync();
-            if (ready && _currentTrack?.VideoId == track.VideoId)
+            if (playGen != _playGeneration) return;
+
+            if (ready)
             {
                 await host.PlayVideoAsync(track.VideoId, _volume, _isMuted);
+                if (playGen != _playGeneration) return;
 
-                // Generous 10s watchdog for first cold boot; falls back seamlessly to native Rust WASAPI if stalled
+                // Generous 10s watchdog; falls back seamlessly to native Rust WASAPI if stalled
                 var watchVid = track.VideoId;
                 var watchDur = track.DurationSecs;
                 _ = Task.Run(async () =>
@@ -2426,13 +2529,14 @@ public sealed partial class MainWindow : Window
                     await Task.Delay(10000);
                     DispatcherQueue.TryEnqueue(async () =>
                     {
-                        if (_usePremiumWebAudio && _currentTrack?.VideoId == watchVid && _playbackStatus != "playing")
+                        if (playGen == _playGeneration && _usePremiumWebAudio && _currentTrack?.VideoId == watchVid && _playbackStatus != "playing")
                         {
                             AudioQualityHelper.LogDiagnostic($"Watchdog triggered after 10s for {watchVid} (status={_playbackStatus}) -> falling back to Rust WASAPI");
                             _usePremiumWebAudio = false;
                             await StopPremiumWebAudioAsync();
+                            if (playGen != _playGeneration) return;
                             var (_, fbErr) = await CoreBridge.PlayAsync(watchVid, watchDur);
-                            if (!string.IsNullOrEmpty(fbErr) && _currentTrack?.VideoId == watchVid)
+                            if (!string.IsNullOrEmpty(fbErr) && playGen == _playGeneration)
                             {
                                 PlaybackErrorBar.Message = fbErr;
                                 PlaybackErrorBar.IsOpen = true;
@@ -2441,12 +2545,12 @@ public sealed partial class MainWindow : Window
                     });
                 });
             }
-            else if (_currentTrack?.VideoId == track.VideoId)
+            else
             {
                 AudioQualityHelper.LogDiagnostic($"PremiumAudioWindow not ready for {track.VideoId} -> Rust WASAPI");
                 _usePremiumWebAudio = false;
                 var (_, playErr) = await CoreBridge.PlayAsync(track.VideoId, track.DurationSecs);
-                if (!string.IsNullOrEmpty(playErr) && _currentTrack?.VideoId == track.VideoId)
+                if (!string.IsNullOrEmpty(playErr) && playGen == _playGeneration)
                 {
                     PlaybackErrorBar.Message = playErr;
                     PlaybackErrorBar.IsOpen = true;
@@ -2457,8 +2561,9 @@ public sealed partial class MainWindow : Window
         {
             _usePremiumWebAudio = false;
             await StopPremiumWebAudioAsync();
+            if (playGen != _playGeneration) return;
             var (_, playErr) = await CoreBridge.PlayAsync(track.VideoId, track.DurationSecs);
-            if (!string.IsNullOrEmpty(playErr) && _currentTrack?.VideoId == track.VideoId)
+            if (!string.IsNullOrEmpty(playErr) && playGen == _playGeneration)
             {
                 PlaybackErrorBar.Message = playErr;
                 PlaybackErrorBar.IsOpen = true;
@@ -2682,19 +2787,42 @@ public sealed partial class MainWindow : Window
     // ==================== UNIFIED TRANSPORT CONTROLS ====================
     private void PauseCurrent()
     {
-        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.PauseAsync();
+        if (_usePremiumWebAudio && _premiumWindow is not null)
+        {
+            if (_playbackStatus == "playing" && _premiumLastTick > 0)
+            {
+                double elapsed = (Stopwatch.GetTimestamp() - _premiumLastTick) / (double)Stopwatch.Frequency;
+                _premiumLastPos = Math.Clamp(_premiumLastPos + Math.Clamp(elapsed, 0, 1.0), 0, Math.Max(1, _durationSecs));
+            }
+            _playbackStatus = "paused";
+            UpdateTransportUi("paused", "", null);
+            UpdateSmtcStatus("paused");
+            _ = _premiumWindow.PauseAsync();
+        }
         else CoreBridge.Pause();
     }
 
     private void ResumeCurrent()
     {
-        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.ResumeAsync();
+        if (_usePremiumWebAudio && _premiumWindow is not null)
+        {
+            _premiumLastTick = Stopwatch.GetTimestamp();
+            _playbackStatus = "playing";
+            UpdateTransportUi("playing", "", null);
+            UpdateSmtcStatus("playing");
+            _ = _premiumWindow.ResumeAsync();
+        }
         else CoreBridge.Resume();
     }
 
     private void SeekCurrent(double secs)
     {
-        if (_usePremiumWebAudio && _premiumWindow is not null) _ = _premiumWindow.SeekAsync(secs);
+        if (_usePremiumWebAudio && _premiumWindow is not null)
+        {
+            _premiumLastPos = secs;
+            _premiumLastTick = Stopwatch.GetTimestamp();
+            _ = _premiumWindow.SeekAsync(secs);
+        }
         else CoreBridge.Seek(secs);
     }
 
@@ -2744,7 +2872,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _queueIndex = next;
-        SyncQueueIndexAndRender();
+        UpdateQueueActiveHighlight();
         _ = PlayTrackAsync(_queue[next], resetQueue: false);
     }
 
@@ -2760,7 +2888,7 @@ public sealed partial class MainWindow : Window
         if (_queue.Count == 0) return;
         int prev = _queueIndex > 0 ? _queueIndex - 1 : (_repeatMode == 1 ? _queue.Count - 1 : 0);
         _queueIndex = prev;
-        SyncQueueIndexAndRender();
+        UpdateQueueActiveHighlight();
         _ = PlayTrackAsync(_queue[prev], resetQueue: false);
     }
 
