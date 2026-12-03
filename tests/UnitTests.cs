@@ -1,6 +1,6 @@
 using Xunit;
 
-namespace Melos.Tests;
+namespace Melode.Tests;
 
 public class LocalizationTests
 {
@@ -258,10 +258,10 @@ public class CoreBridgeIntegrationTests
     [Fact]
     public void TrayHelper_FormatTooltip_FormatsAndClampsToWin32Limit()
     {
-        Assert.Equal("Melos", TrayHelper.FormatTooltip(null, null));
-        Assert.Equal("Melos", TrayHelper.FormatTooltip("   ", "Artist"));
-        Assert.Equal("Melos — Instant Crush", TrayHelper.FormatTooltip("Instant Crush", ""));
-        Assert.Equal("Melos — Instant Crush · Daft Punk", TrayHelper.FormatTooltip("Instant Crush", "Daft Punk"));
+        Assert.Equal("Melode", TrayHelper.FormatTooltip(null, null));
+        Assert.Equal("Melode", TrayHelper.FormatTooltip("   ", "Artist"));
+        Assert.Equal("Melode — Instant Crush", TrayHelper.FormatTooltip("Instant Crush", ""));
+        Assert.Equal("Melode — Instant Crush · Daft Punk", TrayHelper.FormatTooltip("Instant Crush", "Daft Punk"));
 
         string longTitle = new string('A', 200);
         string tooltip = TrayHelper.FormatTooltip(longTitle, "Artist");
@@ -322,7 +322,7 @@ public class CoreBridgeIntegrationTests
     [Fact]
     public void PlaybackStateStore_SavesAndRestoresQueueTrackAndExactPosition()
     {
-        var tempFile = Path.Combine(Path.GetTempPath(), $"melos_test_state_{Guid.NewGuid():N}.json");
+        var tempFile = Path.Combine(Path.GetTempPath(), $"melode_test_state_{Guid.NewGuid():N}.json");
         try
         {
             var t1 = new TrackDto("vid_1", null, "Song 1", "Artist 1", "Album 1", 210, "3:30", "https://img/1", "https://img/1h", false, null, null, "UC1", "MPREb_1");
@@ -458,5 +458,93 @@ public class CoreBridgeIntegrationTests
         Assert.NotNull(artistResults);
         Assert.NotEmpty(artistResults!);
         Assert.All(artistResults!, r => Assert.True(r.IsArtist));
+    }
+
+    [Fact]
+    public void PersonalizationStore_SavesNormalizesAndEnforcesSupporterEntitlement()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"melode_pers_{Guid.NewGuid():N}.json");
+        try
+        {
+            var custom = new PersonalizationState(
+                ThemeMode: "oled",
+                BackdropMaterial: "acrylic",
+                DynamicAlbumAmbient: true,
+                AccentPreset: "coral",
+                LyricsAlignment: "center",
+                LyricsSize: "large",
+                LyricsDepthFocus: true,
+                AmbientCoverGlow: true,
+                CoverStyle: "vinyl");
+
+            PersonalizationStore.Save(custom, tempFile);
+            var loaded = PersonalizationStore.Load(tempFile);
+            Assert.Equal("oled", loaded.ThemeMode);
+            Assert.Equal("acrylic", loaded.BackdropMaterial);
+            Assert.True(loaded.DynamicAlbumAmbient);
+            Assert.Equal("coral", loaded.AccentPreset);
+            Assert.Equal("center", loaded.LyricsAlignment);
+            Assert.Equal("large", loaded.LyricsSize);
+            Assert.True(loaded.LyricsDepthFocus);
+            Assert.True(loaded.AmbientCoverGlow);
+            Assert.Equal("vinyl", loaded.CoverStyle);
+
+            // Non-supporter always resolves to clean defaults without mutating saved preferences
+            var gated = PersonalizationStore.Effective(loaded, isSupporter: false);
+            Assert.Equal(PersonalizationState.Default, gated);
+
+            // Supporter unlocks full saved personalization
+            var unlocked = PersonalizationStore.Effective(loaded, isSupporter: true);
+            Assert.Equal(loaded, unlocked);
+
+            // Invalid inputs normalize safely
+            var invalid = new PersonalizationState("neon", "glass", true, "invalid_color", "right", "huge", true, true, "cassette").Normalize();
+            Assert.Equal("default", invalid.ThemeMode);
+            Assert.Equal("mica", invalid.BackdropMaterial);
+            Assert.Equal("system", invalid.AccentPreset);
+            Assert.Equal("left", invalid.LyricsAlignment);
+            Assert.Equal("normal", invalid.LyricsSize);
+            Assert.Equal("rounded", invalid.CoverStyle);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void AlbumColorExtractor_PrefersVibrantAccentOverDarkBackground()
+    {
+        // 4x4 BGRA buffer: 12 near-black pixels + 4 vibrant coral pixels (R=240, G=70, B=90)
+        var pixels = new byte[16 * 4];
+        for (int i = 0; i < 12; i++)
+        {
+            pixels[i * 4 + 0] = 10; // B
+            pixels[i * 4 + 1] = 10; // G
+            pixels[i * 4 + 2] = 12; // R
+            pixels[i * 4 + 3] = 255;
+        }
+        for (int i = 12; i < 16; i++)
+        {
+            pixels[i * 4 + 0] = 90;  // B
+            pixels[i * 4 + 1] = 70;  // G
+            pixels[i * 4 + 2] = 240; // R
+            pixels[i * 4 + 3] = 255;
+        }
+
+        var (r, g, b) = AlbumColorExtractor.ExtractDominantColor(pixels, 4, 4);
+        Assert.True(r > 200, $"Expected vibrant red channel >200, got {r}");
+        Assert.True(r > g && r > b);
+
+        // Verify Gaussian multi-color bloom has transparent outer edge (zero hard square clipping!)
+        var bloom = AlbumGlowGenerator.BuildCoverBloomBgra(pixels, 4, 4, outSize: 64, artSize: 32, blurRadius: 6, circular: false);
+        Assert.Equal(64 * 64 * 4, bloom.Length);
+        Assert.Equal(0, bloom[3]); // top-left corner alpha == 0
+        int centerAlpha = bloom[(32 * 64 + 32) * 4 + 3];
+        Assert.True(centerAlpha > 100, $"Expected glowing center alpha >100, got {centerAlpha}");
+
+        var ambient = AlbumGlowGenerator.BuildAmbientCanvasBgra(pixels, 4, 4, outSize: 48, blurRadius: 8);
+        Assert.Equal(48 * 48 * 4, ambient.Length);
+        Assert.Equal(255, ambient[3]); // full-bleed opaque ambient canvas
     }
 }

@@ -1,4 +1,4 @@
-namespace Melos;
+namespace Melode;
 
 /// Pure DPI-invariant coordinate & scroll step math for WheelScrollRouter.
 public static class WheelScrollMath

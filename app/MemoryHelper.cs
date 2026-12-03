@@ -6,13 +6,16 @@ using Microsoft.UI.Xaml.Shapes;
 using System.Runtime;
 using System.Runtime.InteropServices;
 
-namespace Melos;
+namespace Melode;
 
 /// Deterministic memory hygiene helpers for WinUI 3 + .NET 8:
 /// bounds decoded bitmap dimensions, detaches native Direct2D/WIC textures before page clears,
 /// and trims inactive working-set pages when navigating or hiding to the system tray.
 public static class MemoryHelper
 {
+    private const int MaxCachedBitmaps = 180;
+    private static readonly Dictionary<string, LinkedListNode<(string Key, BitmapImage Image)>> _bitmapCache = new(StringComparer.Ordinal);
+    private static readonly LinkedList<(string Key, BitmapImage Image)> _bitmapLru = new();
     private static DateTime _lastSoftTrimUtc = DateTime.MinValue;
 
     [DllImport("kernel32.dll")]
@@ -25,16 +28,49 @@ public static class MemoryHelper
         IntPtr dwMaximumWorkingSetSize,
         uint flags);
 
-    /// Creates a BitmapImage bounded to exact logical display dimensions so 1200x1200 artwork
-    /// never wastes ~6-12 MB per tile in Direct2D/WIC memory.
+    /// Creates or reuses a bounded BitmapImage (LRU-cached for HTTPS thumbnails so navigating back
+    /// renders artwork on frame 0 with zero re-download or WIC re-decode).
     public static BitmapImage CreateBoundedBitmap(Uri uri, int logicalDecodeWidth)
     {
-        return new BitmapImage
+        int width = Math.Max(16, logicalDecodeWidth);
+        bool cacheable = !uri.IsFile;
+        string cacheKey = cacheable ? $"{width}|{uri.AbsoluteUri}" : string.Empty;
+
+        if (cacheable && _bitmapCache.TryGetValue(cacheKey, out var existing))
+        {
+            _bitmapLru.Remove(existing);
+            _bitmapLru.AddFirst(existing);
+            return existing.Value.Image;
+        }
+
+        var bmp = new BitmapImage
         {
             DecodePixelType = DecodePixelType.Logical,
-            DecodePixelWidth = Math.Max(16, logicalDecodeWidth),
+            DecodePixelWidth = width,
             UriSource = uri
         };
+
+        if (cacheable)
+        {
+            var node = new LinkedListNode<(string, BitmapImage)>((cacheKey, bmp));
+            _bitmapLru.AddFirst(node);
+            _bitmapCache[cacheKey] = node;
+
+            while (_bitmapLru.Count > MaxCachedBitmaps && _bitmapLru.Last is { } oldest)
+            {
+                _bitmapLru.RemoveLast();
+                _bitmapCache.Remove(oldest.Value.Key);
+            }
+        }
+
+        return bmp;
+    }
+
+    /// Clears the UI-thread BitmapImage LRU cache (call only on UI thread during sign-out or explicit purge).
+    public static void ClearBitmapCache()
+    {
+        _bitmapCache.Clear();
+        _bitmapLru.Clear();
     }
 
     /// Walks a departing XAML subtree and detaches Image / ImageBrush sources so native

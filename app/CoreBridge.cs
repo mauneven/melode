@@ -2,13 +2,15 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Melos;
+namespace Melode;
 
 public record AppSettingsDto(
     [property: JsonPropertyName("language")] string Language,
     [property: JsonPropertyName("audio_quality")] string AudioQuality,
     [property: JsonPropertyName("sidebar_width")] double SidebarWidth = 392.0,
-    [property: JsonPropertyName("close_to_tray")] bool CloseToTray = true
+    [property: JsonPropertyName("close_to_tray")] bool CloseToTray = true,
+    [property: JsonPropertyName("discord_rpc")] bool DiscordRpc = false,
+    [property: JsonPropertyName("discord_client_id")] string DiscordClientId = ""
 );
 
 public record ArtistRefDto(
@@ -119,7 +121,10 @@ public record CollectionDetailDto(
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("subtitle")] string Subtitle,
     [property: JsonPropertyName("thumbnail_url")] string ThumbnailUrl,
-    [property: JsonPropertyName("tracks")] List<TrackDto> Tracks
+    [property: JsonPropertyName("tracks")] List<TrackDto> Tracks,
+    [property: JsonPropertyName("is_album")] bool IsAlbum = false,
+    [property: JsonPropertyName("audio_playlist_id")] string? AudioPlaylistId = null,
+    [property: JsonPropertyName("is_saved_to_library")] bool IsSavedToLibrary = false
 );
 
 public record ArtistDetailDto(
@@ -173,127 +178,145 @@ public record FfiEnvelope<T>(
 
 public static class CoreBridge
 {
-    private const string DllName = "melos_core.dll";
+    private const string DllName = "melode_core.dll";
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_init();
+    private static extern void melode_init();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_free_string(IntPtr ptr);
+    private static extern void melode_free_string(IntPtr ptr);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_settings();
+    private static extern IntPtr melode_get_settings();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_set_settings([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+    private static extern IntPtr melode_set_settings([MarshalAs(UnmanagedType.LPUTF8Str)] string json);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_search([MarshalAs(UnmanagedType.LPUTF8Str)] string query, [MarshalAs(UnmanagedType.LPUTF8Str)] string filter);
+    private static extern IntPtr melode_search([MarshalAs(UnmanagedType.LPUTF8Str)] string query, [MarshalAs(UnmanagedType.LPUTF8Str)] string filter);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_home();
+    private static extern IntPtr melode_search_suggestions([MarshalAs(UnmanagedType.LPUTF8Str)] string query);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_explore();
+    private static extern IntPtr melode_get_home();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_browse([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId, [MarshalAs(UnmanagedType.LPUTF8Str)] string @params);
+    private static extern IntPtr melode_get_explore();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_library();
+    private static extern IntPtr melode_browse([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId, [MarshalAs(UnmanagedType.LPUTF8Str)] string @params);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_collection([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId);
+    private static extern IntPtr melode_get_library();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_artist(
+    private static extern IntPtr melode_get_collection([MarshalAs(UnmanagedType.LPUTF8Str)] string browseId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melode_get_artist(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string browseId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string fallbackName);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_resolve_album(
+    private static extern IntPtr melode_resolve_album(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string artist,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string albumHint);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_create_playlist(
+    private static extern IntPtr melode_create_playlist(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string description,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string privacy);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_add_to_playlist(
+    private static extern IntPtr melode_add_to_playlist(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_remove_from_playlist(
+    private static extern IntPtr melode_remove_from_playlist(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string setVideoId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_edit_playlist(
+    private static extern IntPtr melode_edit_playlist(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string description);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_delete_playlist([MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId);
+    private static extern IntPtr melode_delete_playlist([MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_play([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId, double durationHint);
+    private static extern IntPtr melode_rate_song(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
+        [MarshalAs(UnmanagedType.I1)] bool like);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_preload([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+    private static extern IntPtr melode_rate_playlist(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
+        [MarshalAs(UnmanagedType.I1)] bool like);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_up_next([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+    private static extern IntPtr melode_set_playlist_thumbnail(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string playlistId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string imagePath);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_lyrics(
+    private static extern IntPtr melode_play([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId, double durationHint);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void melode_preload([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melode_get_up_next([MarshalAs(UnmanagedType.LPUTF8Str)] string videoId);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr melode_get_lyrics(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string videoId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string title,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string artist,
         double durationSecs);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_playback_state();
+    private static extern IntPtr melode_playback_state();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_pause();
+    private static extern void melode_pause();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_resume();
+    private static extern void melode_resume();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_stop();
+    private static extern void melode_stop();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_seek(double seconds);
+    private static extern void melode_seek(double seconds);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_set_volume(float volume);
+    private static extern void melode_set_volume(float volume);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_account();
+    private static extern IntPtr melode_get_account();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_sign_in_cookies([MarshalAs(UnmanagedType.LPUTF8Str)] string cookieHeader);
+    private static extern IntPtr melode_sign_in_cookies([MarshalAs(UnmanagedType.LPUTF8Str)] string cookieHeader);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern void melos_sign_out();
+    private static extern void melode_sign_out();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr melos_get_session_cookies();
+    private static extern IntPtr melode_get_session_cookies();
 
     private static string ConsumeString(IntPtr ptr)
     {
         if (ptr == IntPtr.Zero) return "{}";
         try { return Marshal.PtrToStringUTF8(ptr) ?? "{}"; }
-        finally { melos_free_string(ptr); }
+        finally { melode_free_string(ptr); }
     }
 
     private static (T? Data, string? Error) Unwrap<T>(IntPtr ptr)
@@ -312,100 +335,112 @@ public static class CoreBridge
         }
     }
 
-    public static void Init() => melos_init();
-    public static void PreloadAudio(string videoId) { if (!string.IsNullOrWhiteSpace(videoId)) melos_preload(videoId); }
-    public static void Pause() => melos_pause();
-    public static void Resume() => melos_resume();
-    public static void Stop() => melos_stop();
-    public static void Seek(double seconds) => melos_seek(seconds);
-    public static void SetVolume(float volume) => melos_set_volume(volume);
-    public static void SignOut() => melos_sign_out();
+    public static void Init() => melode_init();
+    public static void PreloadAudio(string videoId) { if (!string.IsNullOrWhiteSpace(videoId)) melode_preload(videoId); }
+    public static void Pause() => melode_pause();
+    public static void Resume() => melode_resume();
+    public static void Stop() => melode_stop();
+    public static void Seek(double seconds) => melode_seek(seconds);
+    public static void SetVolume(float volume) => melode_set_volume(volume);
+    public static void SignOut() => melode_sign_out();
 
     public static AppSettingsDto GetSettings()
     {
-        var (data, _) = Unwrap<AppSettingsDto>(melos_get_settings());
+        var (data, _) = Unwrap<AppSettingsDto>(melode_get_settings());
         return data ?? new AppSettingsDto("en", "max", 392.0, true);
     }
 
     public static AppSettingsDto SaveSettings(AppSettingsDto settings)
     {
         var json = JsonSerializer.Serialize(settings);
-        var (data, _) = Unwrap<AppSettingsDto>(melos_set_settings(json));
+        var (data, _) = Unwrap<AppSettingsDto>(melode_set_settings(json));
         return data ?? settings;
     }
 
     public static PlaybackSnapshotDto GetPlaybackState()
     {
-        var (data, _) = Unwrap<PlaybackSnapshotDto>(melos_playback_state());
+        var (data, _) = Unwrap<PlaybackSnapshotDto>(melode_playback_state());
         return data ?? new PlaybackSnapshotDto("stopped", 0, 0, false, 0, null);
     }
 
     public static AccountInfoDto GetAccount()
     {
-        var (data, _) = Unwrap<AccountInfoDto>(melos_get_account());
+        var (data, _) = Unwrap<AccountInfoDto>(melode_get_account());
         return data ?? new AccountInfoDto(false, "", "", null, false);
     }
 
     public static string GetSessionCookies()
     {
-        var (data, _) = Unwrap<string>(melos_get_session_cookies());
+        var (data, _) = Unwrap<string>(melode_get_session_cookies());
         return data ?? string.Empty;
     }
 
     public static Task<(List<TrackDto>? Data, string? Error)> SearchAsync(string query, string filter) =>
-        Task.Run(() => Unwrap<List<TrackDto>>(melos_search(query, filter)));
+        Task.Run(() => Unwrap<List<TrackDto>>(melode_search(query, filter)));
+
+    public static Task<(List<TrackDto>? Data, string? Error)> SearchSuggestionsAsync(string query) =>
+        Task.Run(() => Unwrap<List<TrackDto>>(melode_search_suggestions(query)));
 
     public static Task<(List<ShelfDto>? Data, string? Error)> GetHomeAsync() =>
-        Task.Run(() => Unwrap<List<ShelfDto>>(melos_get_home()));
+        Task.Run(() => Unwrap<List<ShelfDto>>(melode_get_home()));
 
     public static Task<(ExploreDataDto? Data, string? Error)> GetExploreAsync() =>
-        Task.Run(() => Unwrap<ExploreDataDto>(melos_get_explore()));
+        Task.Run(() => Unwrap<ExploreDataDto>(melode_get_explore()));
 
     public static Task<(List<ShelfDto>? Data, string? Error)> BrowseAsync(string browseId, string @params) =>
-        Task.Run(() => Unwrap<List<ShelfDto>>(melos_browse(browseId, @params)));
+        Task.Run(() => Unwrap<List<ShelfDto>>(melode_browse(browseId, @params)));
 
     public static Task<(LibraryDataDto? Data, string? Error)> GetLibraryAsync() =>
-        Task.Run(() => Unwrap<LibraryDataDto>(melos_get_library()));
+        Task.Run(() => Unwrap<LibraryDataDto>(melode_get_library()));
 
     public static Task<(CollectionDetailDto? Data, string? Error)> GetCollectionAsync(string browseId) =>
-        Task.Run(() => Unwrap<CollectionDetailDto>(melos_get_collection(browseId)));
+        Task.Run(() => Unwrap<CollectionDetailDto>(melode_get_collection(browseId)));
 
     public static Task<(ArtistDetailDto? Data, string? Error)> GetArtistAsync(string? browseId, string fallbackName) =>
-        Task.Run(() => Unwrap<ArtistDetailDto>(melos_get_artist(browseId ?? string.Empty, fallbackName ?? string.Empty)));
+        Task.Run(() => Unwrap<ArtistDetailDto>(melode_get_artist(browseId ?? string.Empty, fallbackName ?? string.Empty)));
 
     public static Task<(string? Data, string? Error)> ResolveAlbumBrowseIdAsync(
         string videoId, string title, string artist, string? albumHint) =>
-        Task.Run(() => Unwrap<string>(melos_resolve_album(
+        Task.Run(() => Unwrap<string>(melode_resolve_album(
             videoId ?? string.Empty,
             title ?? string.Empty,
             artist ?? string.Empty,
             albumHint ?? string.Empty)));
 
     public static Task<(string? Data, string? Error)> CreatePlaylistAsync(string title, string description, string privacy) =>
-        Task.Run(() => Unwrap<string>(melos_create_playlist(title, description, privacy)));
+        Task.Run(() => Unwrap<string>(melode_create_playlist(title, description, privacy)));
 
     public static Task<(bool Data, string? Error)> AddToPlaylistAsync(string playlistId, string videoId) =>
-        Task.Run(() => Unwrap<bool>(melos_add_to_playlist(playlistId, videoId)));
+        Task.Run(() => Unwrap<bool>(melode_add_to_playlist(playlistId, videoId)));
 
     public static Task<(bool Data, string? Error)> RemoveFromPlaylistAsync(string playlistId, string videoId, string setVideoId) =>
-        Task.Run(() => Unwrap<bool>(melos_remove_from_playlist(playlistId, videoId, setVideoId)));
+        Task.Run(() => Unwrap<bool>(melode_remove_from_playlist(playlistId, videoId, setVideoId)));
 
     public static Task<(bool Data, string? Error)> EditPlaylistAsync(string playlistId, string title, string description) =>
-        Task.Run(() => Unwrap<bool>(melos_edit_playlist(playlistId, title, description)));
+        Task.Run(() => Unwrap<bool>(melode_edit_playlist(playlistId, title, description)));
 
     public static Task<(bool Data, string? Error)> DeletePlaylistAsync(string playlistId) =>
-        Task.Run(() => Unwrap<bool>(melos_delete_playlist(playlistId)));
+        Task.Run(() => Unwrap<bool>(melode_delete_playlist(playlistId)));
+
+    public static Task<(bool Data, string? Error)> RateSongAsync(string videoId, bool like) =>
+        Task.Run(() => Unwrap<bool>(melode_rate_song(videoId, like)));
+
+    public static Task<(bool Data, string? Error)> RatePlaylistAsync(string playlistId, bool like) =>
+        Task.Run(() => Unwrap<bool>(melode_rate_playlist(playlistId, like)));
+
+    public static Task<(bool Data, string? Error)> SetPlaylistThumbnailAsync(string playlistId, string imagePath) =>
+        Task.Run(() => Unwrap<bool>(melode_set_playlist_thumbnail(playlistId, imagePath)));
 
     public static Task<(AudioStreamDto? Data, string? Error)> PlayAsync(string videoId, double durationHint) =>
-        Task.Run(() => Unwrap<AudioStreamDto>(melos_play(videoId, durationHint)));
+        Task.Run(() => Unwrap<AudioStreamDto>(melode_play(videoId, durationHint)));
 
     public static Task<List<TrackDto>> GetUpNextAsync(string videoId) =>
-        Task.Run(() => Unwrap<List<TrackDto>>(melos_get_up_next(videoId)).Data ?? new List<TrackDto>());
+        Task.Run(() => Unwrap<List<TrackDto>>(melode_get_up_next(videoId)).Data ?? new List<TrackDto>());
 
     public static Task<LyricsPayloadDto> GetLyricsAsync(string videoId, string title, string artist, double durationSecs) =>
-        Task.Run(() => Unwrap<LyricsPayloadDto>(melos_get_lyrics(videoId, title, artist, durationSecs)).Data
+        Task.Run(() => Unwrap<LyricsPayloadDto>(melode_get_lyrics(videoId, title, artist, durationSecs)).Data
             ?? new LyricsPayloadDto("NotFound", null));
 
     public static Task<(AccountInfoDto? Data, string? Error)> SignInWithCookiesAsync(string cookieHeader) =>
-        Task.Run(() => Unwrap<AccountInfoDto>(melos_sign_in_cookies(cookieHeader)));
+        Task.Run(() => Unwrap<AccountInfoDto>(melode_sign_in_cookies(cookieHeader)));
 }

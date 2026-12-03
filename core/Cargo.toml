@@ -1,12 +1,12 @@
 [package]
-name = "melos_core"
+name = "melode_core"
 version = "0.2.0"
 edition = "2021"
-description = "Native Rust audio, InnerTube, synced lyrics, and DPAPI core engine for Melos"
+description = "Native Rust audio, InnerTube, synced lyrics, and DPAPI core engine for Melode"
 license = "MIT"
 
 [lib]
-name = "melos_core"
+name = "melode_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

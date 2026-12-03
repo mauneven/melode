@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ORIGIN: &str = "https://music.youtube.com";
 
 fn session_file_path() -> Option<PathBuf> {
-    ProjectDirs::from("com", "melos", "Melos").map(|dirs| dirs.data_local_dir().join("session.dpapi"))
+    ProjectDirs::from("com", "melode", "Melode").map(|dirs| dirs.data_local_dir().join("session.dpapi"))
 }
 
 pub fn load_saved_session() -> Option<AccountSession> {
@@ -37,17 +37,45 @@ pub fn clear_saved_session() {
     }
 }
 
+fn hash_sapisid_token(now: u64, value: &str) -> String {
+    let payload = format!("{now} {value} {ORIGIN}");
+    let mut hasher = Sha1::new();
+    hasher.update(payload.as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{now}_{hex}")
+}
+
 pub fn compute_sapisidhash(sapisid: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let payload = format!("{now} {sapisid} {ORIGIN}");
-    let mut hasher = Sha1::new();
-    hasher.update(payload.as_bytes());
-    let digest = hasher.finalize();
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("SAPISIDHASH {now}_{hex}")
+    format!("SAPISIDHASH {}", hash_sapisid_token(now, sapisid))
+}
+
+/// Builds the full YouTube Music `Authorization` header (`SAPISIDHASH`, `SAPISID1PHASH`, `SAPISID3PHASH`)
+/// matching the official `WEB_REMIX` web client so personalized account endpoints authenticate cleanly.
+pub fn compute_authorization_header(cookie_header: &str, fallback_sapisid: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let sapisid = extract_cookie_value(cookie_header, "SAPISID")
+        .or_else(|| extract_cookie_value(cookie_header, "__Secure-3PAPISID"))
+        .unwrap_or_else(|| fallback_sapisid.to_string());
+
+    let mut parts = vec![format!("SAPISIDHASH {}", hash_sapisid_token(now, &sapisid))];
+
+    if let Some(p1) = extract_cookie_value(cookie_header, "__Secure-1PAPISID") {
+        parts.push(format!("SAPISID1PHASH {}", hash_sapisid_token(now, &p1)));
+    }
+    if let Some(p3) = extract_cookie_value(cookie_header, "__Secure-3PAPISID") {
+        parts.push(format!("SAPISID3PHASH {}", hash_sapisid_token(now, &p3)));
+    }
+
+    parts.join(" ")
 }
 
 pub fn parse_cookie_header(cookie_str: &str) -> Result<(String, String), String> {

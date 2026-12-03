@@ -1,12 +1,35 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 
-namespace Melos;
+namespace Melode;
+
+internal sealed class FluentTabHost : Grid
+{
+    private readonly FluentTabItem _item;
+    public FluentTabHost(FluentTabItem item) => _item = item;
+    internal void InvokeFromAutomation() => _item.Owner?.SelectItem(_item, animate: true);
+    internal string GetAccessibleName() => _item.Text;
+    protected override AutomationPeer OnCreateAutomationPeer() => new FluentTabHostPeer(this);
+}
+
+internal sealed class FluentTabHostPeer : FrameworkElementAutomationPeer, IInvokeProvider
+{
+    private readonly FluentTabHost _host;
+    public FluentTabHostPeer(FluentTabHost owner) : base(owner) => _host = owner;
+    protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.TabItem;
+    protected override string GetNameCore() => _host.GetAccessibleName();
+    protected override object? GetPatternCore(PatternInterface patternInterface)
+        => patternInterface == PatternInterface.Invoke ? this : base.GetPatternCore(patternInterface);
+    public void Invoke() => _host.InvokeFromAutomation();
+}
 
 /// Represents a single tab inside a <see cref="FluentTabBar"/>.
 public sealed class FluentTabItem
@@ -19,7 +42,7 @@ public sealed class FluentTabItem
     private bool _isPressed;
 
     internal FluentTabBar? Owner { get; set; }
-    internal Border? Container { get; private set; }
+    internal FluentTabHost? Container { get; private set; }
     internal StackPanel? ContentPanel { get; private set; }
     internal FontIcon? IconControl { get; private set; }
     internal TextBlock? TextControl { get; private set; }
@@ -33,6 +56,8 @@ public sealed class FluentTabItem
             _text = value;
             if (TextControl is not null)
                 TextControl.Text = value;
+            if (Container is not null)
+                AutomationProperties.SetName(Container, value);
             Owner?.RequestIndicatorSnap();
         }
     }
@@ -90,7 +115,7 @@ public sealed class FluentTabItem
         UpdateVisualState();
     }
 
-    internal Border BuildElement(FluentTabBar owner)
+    internal FluentTabHost BuildElement(FluentTabBar owner)
     {
         Owner = owner;
 
@@ -119,14 +144,15 @@ public sealed class FluentTabItem
         ContentPanel.Children.Add(IconControl);
         ContentPanel.Children.Add(TextControl);
 
-        Container = new Border
+        Container = new FluentTabHost(this)
         {
             Padding = new Thickness(11, 7, 11, 10),
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = owner.TabCornerRadius,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            Visibility = _isVisible ? Visibility.Visible : Visibility.Collapsed,
-            Child = ContentPanel
+            Visibility = _isVisible ? Visibility.Visible : Visibility.Collapsed
         };
+        Container.Children.Add(ContentPanel);
+        AutomationProperties.SetName(Container, _text);
 
         Container.PointerEntered += (_, _) =>
         {
@@ -218,10 +244,20 @@ public sealed class FluentTabBar : Grid
 
     private FluentTabItem? _selectedItem;
     private Storyboard? _indicatorStoryboard;
+    private Brush? _customIndicatorBrush;
     private bool _hasPositionedIndicator;
     private bool _snapQueued;
 
+    public void SetIndicatorBrush(Brush? customBrush)
+    {
+        _customIndicatorBrush = customBrush;
+        ApplyIndicatorBrush();
+    }
+
     public event Action<FluentTabBar, FluentTabSelectionChangedEventArgs>? SelectionChanged;
+    public event Action<FluentTabBar, FluentTabItem>? ItemReselected;
+
+    public CornerRadius TabCornerRadius { get; set; } = new CornerRadius(6);
 
     public IReadOnlyList<FluentTabItem> Items => _items;
 
@@ -305,7 +341,11 @@ public sealed class FluentTabBar : Grid
 
         var previous = _selectedItem;
         if (ReferenceEquals(previous, item))
+        {
+            if (item is not null)
+                ItemReselected?.Invoke(this, item);
             return;
+        }
 
         int oldIndex = previous is null ? -1 : _items.IndexOf(previous);
         int newIndex = item is null ? -1 : _items.IndexOf(item);
@@ -340,6 +380,11 @@ public sealed class FluentTabBar : Grid
 
     private void ApplyIndicatorBrush()
     {
+        if (_customIndicatorBrush is not null)
+        {
+            _indicatorPill.Background = _customIndicatorBrush;
+            return;
+        }
         if (Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out var accent) && accent is Brush brush)
         {
             _indicatorPill.Background = brush;

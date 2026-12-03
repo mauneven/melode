@@ -1,6 +1,6 @@
-# Microsoft Store Publishing Guide — Melos
+# Microsoft Store Publishing Guide — Melode
 
-This repository is pre-configured with the legal documents, multi-language localization (20 top Microsoft Store languages), visual assets, and MSIX manifest needed to submit **Melos** to the **Microsoft Store** via [Microsoft Partner Center](https://partner.microsoft.com/dashboard).
+This repository is pre-configured with the legal documents, multi-language localization (20 top Microsoft Store languages), visual assets, and MSIX manifest needed to submit **Melode** to the **Microsoft Store** via [Microsoft Partner Center](https://partner.microsoft.com/dashboard).
 
 ---
 
@@ -8,17 +8,17 @@ This repository is pre-configured with the legal documents, multi-language local
 
 | Partner Center Field | Value |
 | --- | --- |
-| **Website / Home page** | `https://github.com/mauneven/melos` |
-| **Support contact / URL** | `https://github.com/mauneven/melos/issues` |
-| **Privacy Policy URL** *(Mandatory — Policy 10.5.1)* | `https://github.com/mauneven/melos/blob/main/PRIVACY.md` |
-| **Terms of Use / License URL** | `https://github.com/mauneven/melos/blob/main/TERMS.md` |
-| **Open Source License** | MIT (`https://github.com/mauneven/melos/blob/main/LICENSE`) |
+| **Website / Home page** | `https://github.com/mauneven/melode` |
+| **Support contact / URL** | `https://github.com/mauneven/melode/issues` |
+| **Privacy Policy URL** *(Mandatory — Policy 10.5.1)* | `https://github.com/mauneven/melode/blob/main/PRIVACY.md` |
+| **Terms of Use / License URL** | `https://github.com/mauneven/melode/blob/main/TERMS.md` |
+| **Open Source License** | MIT (`https://github.com/mauneven/melode/blob/main/LICENSE`) |
 
 ---
 
 ## 2. Store Visual Assets (Pre-Generated in `app/Assets/Store/`)
 
-All required PNG assets are already generated cleanly from `app/Assets/Melos.svg`:
+All required PNG assets are already generated cleanly from `app/Assets/Melode.svg`:
 
 - `StoreListingIcon300x300.png` (`300×300`) — Upload in Partner Center → **Store listings → Store logos**.
 - `StoreLogo.png` (`50×50`) & `StoreLogo.scale-200.png` (`100×100`)
@@ -31,16 +31,16 @@ All required PNG assets are already generated cleanly from `app/Assets/Melos.svg
 
 ## 3. Packaging as MSIX for Microsoft Store
 
-1. **Reserve App Name** in Microsoft Partner Center (e.g., `Melos` or `Melos Music Player`).
+1. **Reserve App Name** in Microsoft Partner Center (e.g., `Melode` or `Melode Music Player`).
 2. **Associate with Store**:
    - In Partner Center → **Product Identity**, copy your assigned `Package/Identity/Name`, `Publisher`, and `PublisherDisplayName`.
-   - Update those three values in `app/Package.appxmanifest` (or use Visual Studio → *Right-click `Melos.csproj` → Package and Publish → Associate App with the Store*).
+   - Update those three values in `app/Package.appxmanifest` (or use Visual Studio → *Right-click `Melode.csproj` → Package and Publish → Associate App with the Store*).
 3. **Build the Release Rust Core + MSIX Package**:
    ```powershell
    cd core
    cargo build --release
    cd ..\app
-   dotnet publish Melos.csproj -c Release -p:Platform=x64 -p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true
+   dotnet publish Melode.csproj -c Release -p:Platform=x64 -p:WindowsPackageType=MSIX -p:GenerateAppxPackageOnBuild=true
    ```
 4. **Verify Locally with WACK**:
    - Run the **Windows App Certification Kit (WACK)** against the generated `.msix` / `.msixbundle` before uploading to Partner Center.
@@ -51,6 +51,6 @@ All required PNG assets are already generated cleanly from `app/Assets/Melos.svg
 
 - **Category**: *Music* (Entertainment / Music).
 - **Supported Languages**: All 20 top Store languages are included (`en`, `es`, `pt`, `zh-CN`, `zh-TW`, `fr`, `de`, `it`, `ja`, `ko`, `ru`, `ar`, `hi`, `tr`, `pl`, `nl`, `id`, `vi`, `th`, `uk`) and declared in `app/Package.appxmanifest`.
-- **Policy 11.2 (Clear Independent Branding)**: In your Store description, clearly state that Melos is an **independent, open-source third-party client** and is **not affiliated with or endorsed by Google LLC or YouTube**.
+- **Policy 11.2 (Clear Independent Branding)**: In your Store description, clearly state that Melode is an **independent, open-source third-party client** and is **not affiliated with or endorsed by Google LLC or YouTube**.
 - **IARC Age Rating**: Select *Reference, News, or Educational / Utility / Music streaming*; note that music catalogs may include explicit lyrics (streamed from third-party service).
-- **Notes for Certification**: Mention that Melos can be tested immediately **without signing in** (Home, Explore, Search, Playback, Lyrics, and Queue all work as guest), and optional Google sign-in unlocks personal library features.
+- **Notes for Certification**: Mention that Melode can be tested immediately **without signing in** (Home, Explore, Search, Playback, Lyrics, and Queue all work as guest), and optional Google sign-in unlocks personal library features.

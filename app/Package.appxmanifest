@@ -3,20 +3,20 @@
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap desktop rescap">
 
-  <!-- Update Name and Publisher via Partner Center ("Associate App with the Store") before uploading to Microsoft Store -->
   <Identity
-    Name="Melos.MusicPlayer"
-    Publisher="CN=MelosOpenSource"
-    Version="0.2.0.0" />
+    Name="mauneven.Melode"
+    Publisher="CN=4F8BC4C4-B921-4352-9066-F624ADB45F66"
+    Version="1.0.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="d8a7a7c8-9a51-4a76-9f64-4a3d91b5f801" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
-    <DisplayName>Melos</DisplayName>
-    <PublisherDisplayName>Melos Open Source</PublisherDisplayName>
+    <DisplayName>Melode</DisplayName>
+    <PublisherDisplayName>mauneven</PublisherDisplayName>
     <Logo>Assets\Store\StoreLogo.png</Logo>
   </Properties>
 
@@ -25,7 +25,7 @@
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
-  <!-- All 20 top Microsoft Store languages supported natively in Melos -->
+  <!-- All 20 top Microsoft Store languages supported natively in Melode -->
   <Resources>
     <Resource Language="en-US" />
     <Resource Language="es-ES" />
@@ -54,14 +54,19 @@
       Executable="$targetnametoken$.exe"
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
-        DisplayName="Melos"
+        DisplayName="Melode"
         Description="Fast, native open-source Windows 11 music player built with WinUI 3 and Rust."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Store\Square150x150Logo.png"
         Square44x44Logo="Assets\Store\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="Assets\Store\Wide310x150Logo.png" />
-        <uap:SplashScreen Image="Assets\Store\SplashScreen.scale-200.png" BackgroundColor="#18181B" />
+        <uap:SplashScreen Image="Assets\Store\SplashScreen.png" BackgroundColor="#18181B" />
       </uap:VisualElements>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="Melode.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="MelodeStartupTask" Enabled="false" DisplayName="Melode" />
+        </desktop:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

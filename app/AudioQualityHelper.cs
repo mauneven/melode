@@ -1,7 +1,7 @@
 using System.IO;
 using System.Text.RegularExpressions;
 
-namespace Melos;
+namespace Melode;
 
 public static class AudioQualityHelper
 {
@@ -56,7 +56,7 @@ public static class AudioQualityHelper
         {
             var dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Melos");
+                "Melode");
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, "playback.log");
 

@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace Melos;
+namespace Melode;
 
 public sealed record SavedPlaybackStateDto(
     [property: JsonPropertyName("queue")] List<TrackDto> Queue,
@@ -14,14 +14,16 @@ public sealed record SavedPlaybackStateDto(
     [property: JsonPropertyName("shuffle")] bool Shuffle = false,
     [property: JsonPropertyName("repeat_mode")] int RepeatMode = 0,
     [property: JsonPropertyName("recently_played")] Dictionary<string, long>? RecentlyPlayed = null,
-    [property: JsonPropertyName("library_sort")] string? LibrarySort = null
+    [property: JsonPropertyName("library_sort")] string? LibrarySort = null,
+    [property: JsonPropertyName("recent_tracks")] List<TrackDto>? RecentTracks = null
 );
 
-/// Persists & restores Melos's playback session (queue, active song, exact playback second, volume, shuffle/repeat)
+/// Persists & restores Melode's playback session (queue, active song, exact playback second, volume, shuffle/repeat)
 /// cleanly across full application restarts using atomic file writes.
 public static class PlaybackStateStore
 {
     public const int MaxPersistedQueueItems = 200;
+    public const int MaxPersistedRecentTracks = 40;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -31,8 +33,8 @@ public static class PlaybackStateStore
     public static string DefaultFilePath =>
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "melos",
-            "Melos",
+            "melode",
+            "Melode",
             "data",
             "playback_state.json");
 
@@ -114,7 +116,9 @@ public static class PlaybackStateStore
             dur = current.DurationSecs;
 
         double pos = Math.Max(0, state.PositionSecs);
-        if (dur > 1 && pos > dur - 1)
+        if (dur > 5 && pos >= dur - 3.0)
+            pos = 0;
+        else if (dur > 1 && pos > dur - 1)
             pos = Math.Max(0, dur - 1);
 
         double vol = Math.Clamp(double.IsFinite(state.Volume) ? state.Volume : 85.0, 0.0, 100.0);
@@ -134,6 +138,21 @@ public static class PlaybackStateStore
             ? state.LibrarySort
             : "recently_played";
 
+        List<TrackDto>? cleanRecent = null;
+        if (state.RecentTracks is not null && state.RecentTracks.Count > 0)
+        {
+            var seenRecent = new HashSet<string>(StringComparer.Ordinal);
+            cleanRecent = new List<TrackDto>();
+            foreach (var t in state.RecentTracks)
+            {
+                if (t is null || string.IsNullOrWhiteSpace(t.VideoId)) continue;
+                if (!seenRecent.Add(t.VideoId)) continue;
+                cleanRecent.Add(t);
+                if (cleanRecent.Count >= MaxPersistedRecentTracks) break;
+            }
+            if (cleanRecent.Count == 0) cleanRecent = null;
+        }
+
         return new SavedPlaybackStateDto(
             cleanQueue,
             idx,
@@ -145,6 +164,7 @@ public static class PlaybackStateStore
             state.Shuffle,
             rep,
             recentMap,
-            sortMode);
+            sortMode,
+            cleanRecent);
     }
 }

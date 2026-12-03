@@ -33,7 +33,7 @@ impl SearchFilter {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
-    /// "es" | "en" | "pt"
+    /// "es" | "en" | "pt" ...
     pub language: String,
     /// "max" | "high" | "normal" | "low"
     pub audio_quality: String,
@@ -41,6 +41,10 @@ pub struct AppSettings {
     pub sidebar_width: f64,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub discord_rpc: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
 }
 
 fn default_sidebar_width() -> f64 {
@@ -58,6 +62,8 @@ impl Default for AppSettings {
             audio_quality: "max".into(),
             sidebar_width: default_sidebar_width(),
             close_to_tray: default_close_to_tray(),
+            discord_rpc: false,
+            discord_client_id: String::new(),
         }
     }
 }
@@ -173,6 +179,12 @@ pub struct LibraryData {
 pub struct CollectionDetail {
     pub playlist_id: String,
     pub is_editable: bool,
+    #[serde(default)]
+    pub is_album: bool,
+    #[serde(default)]
+    pub audio_playlist_id: Option<String>,
+    #[serde(default)]
+    pub is_saved_to_library: bool,
     pub title: String,
     pub subtitle: String,
     pub thumbnail_url: String,

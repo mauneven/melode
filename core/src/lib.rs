@@ -30,7 +30,7 @@ struct CoreContext {
 static CORE: OnceLock<CoreContext> = OnceLock::new();
 
 fn settings_file_path() -> Option<PathBuf> {
-    ProjectDirs::from("com", "melos", "Melos")
+    ProjectDirs::from("com", "melode", "Melode")
         .map(|dirs| dirs.data_local_dir().join("settings.json"))
 }
 
@@ -135,26 +135,26 @@ unsafe fn from_c_str(ptr: *const c_char) -> String {
 }
 
 #[no_mangle]
-pub extern "C" fn melos_init() {
+pub extern "C" fn melode_init() {
     ffi_guard_void(|| {
         let _ = ctx();
     });
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn melode_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         let _ = CString::from_raw(ptr);
     }
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_settings() -> *mut c_char {
+pub extern "C" fn melode_get_settings() -> *mut c_char {
     ffi_guard(|| Ok(current_settings()))
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_set_settings(json_ptr: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn melode_set_settings(json_ptr: *const c_char) -> *mut c_char {
     let raw = from_c_str(json_ptr);
     ffi_guard(move || match serde_json::from_str::<AppSettings>(&raw) {
         Ok(s) => {
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn melos_set_settings(json_ptr: *const c_char) -> *mut c_c
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_search(
+pub unsafe extern "C" fn melode_search(
     query: *const c_char,
     filter: *const c_char,
 ) -> *mut c_char {
@@ -190,7 +190,23 @@ pub unsafe extern "C" fn melos_search(
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_home() -> *mut c_char {
+pub unsafe extern "C" fn melode_search_suggestions(query: *const c_char) -> *mut c_char {
+    let q = from_c_str(query);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::search_suggestions(
+            &c.client,
+            &q,
+            &settings.language,
+            sess.as_ref(),
+        ))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn melode_get_home() -> *mut c_char {
     ffi_guard(|| {
         let c = ctx();
         let sess = current_session();
@@ -200,7 +216,7 @@ pub extern "C" fn melos_get_home() -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_explore() -> *mut c_char {
+pub extern "C" fn melode_get_explore() -> *mut c_char {
     ffi_guard(|| {
         let c = ctx();
         let sess = current_session();
@@ -210,7 +226,7 @@ pub extern "C" fn melos_get_explore() -> *mut c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_browse(
+pub unsafe extern "C" fn melode_browse(
     browse_id: *const c_char,
     params: *const c_char,
 ) -> *mut c_char {
@@ -232,7 +248,7 @@ pub unsafe extern "C" fn melos_browse(
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_library() -> *mut c_char {
+pub extern "C" fn melode_get_library() -> *mut c_char {
     ffi_guard(|| {
         let c = ctx();
         let sess = current_session();
@@ -242,7 +258,7 @@ pub extern "C" fn melos_get_library() -> *mut c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn melode_get_collection(browse_id: *const c_char) -> *mut c_char {
     let bid = from_c_str(browse_id);
     ffi_guard(move || {
         let c = ctx();
@@ -258,7 +274,7 @@ pub unsafe extern "C" fn melos_get_collection(browse_id: *const c_char) -> *mut 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_get_artist(
+pub unsafe extern "C" fn melode_get_artist(
     browse_id: *const c_char,
     fallback_name: *const c_char,
 ) -> *mut c_char {
@@ -279,7 +295,7 @@ pub unsafe extern "C" fn melos_get_artist(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_resolve_album(
+pub unsafe extern "C" fn melode_resolve_album(
     video_id: *const c_char,
     title: *const c_char,
     artist: *const c_char,
@@ -307,7 +323,7 @@ pub unsafe extern "C" fn melos_resolve_album(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_create_playlist(
+pub unsafe extern "C" fn melode_create_playlist(
     title: *const c_char,
     description: *const c_char,
     privacy: *const c_char,
@@ -331,7 +347,7 @@ pub unsafe extern "C" fn melos_create_playlist(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_add_to_playlist(
+pub unsafe extern "C" fn melode_add_to_playlist(
     playlist_id: *const c_char,
     video_id: *const c_char,
 ) -> *mut c_char {
@@ -353,7 +369,7 @@ pub unsafe extern "C" fn melos_add_to_playlist(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_remove_from_playlist(
+pub unsafe extern "C" fn melode_remove_from_playlist(
     playlist_id: *const c_char,
     video_id: *const c_char,
     set_video_id: *const c_char,
@@ -378,7 +394,7 @@ pub unsafe extern "C" fn melos_remove_from_playlist(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_edit_playlist(
+pub unsafe extern "C" fn melode_edit_playlist(
     playlist_id: *const c_char,
     title: *const c_char,
     description: *const c_char,
@@ -403,7 +419,7 @@ pub unsafe extern "C" fn melos_edit_playlist(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_delete_playlist(playlist_id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn melode_delete_playlist(playlist_id: *const c_char) -> *mut c_char {
     let pid = from_c_str(playlist_id);
     ffi_guard(move || {
         let c = ctx();
@@ -420,7 +436,65 @@ pub unsafe extern "C" fn melos_delete_playlist(playlist_id: *const c_char) -> *m
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64) -> *mut c_char {
+pub unsafe extern "C" fn melode_rate_song(video_id: *const c_char, like: bool) -> *mut c_char {
+    let vid = from_c_str(video_id);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::rate_song(
+            &c.client,
+            &vid,
+            like,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melode_rate_playlist(playlist_id: *const c_char, like: bool) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::rate_playlist(
+            &c.client,
+            &pid,
+            like,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melode_set_playlist_thumbnail(
+    playlist_id: *const c_char,
+    image_path: *const c_char,
+) -> *mut c_char {
+    let pid = from_c_str(playlist_id);
+    let path = from_c_str(image_path);
+    ffi_guard(move || {
+        let c = ctx();
+        let sess = current_session();
+        let settings = current_settings();
+        c.rt.block_on(innertube::set_playlist_thumbnail(
+            &c.client,
+            &pid,
+            &path,
+            &settings.language,
+            sess.as_ref(),
+        ))
+        .map(|_| true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn melode_play(video_id: *const c_char, duration_hint: f64) -> *mut c_char {
     let vid = from_c_str(video_id);
     ffi_guard(move || {
         let c = ctx();
@@ -476,7 +550,7 @@ pub unsafe extern "C" fn melos_play(video_id: *const c_char, duration_hint: f64)
 
 /// Non-blocking single-track volatile RAM preload for the next queued song (0 disk writes).
 #[no_mangle]
-pub unsafe extern "C" fn melos_preload(video_id: *const c_char) {
+pub unsafe extern "C" fn melode_preload(video_id: *const c_char) {
     let vid = from_c_str(video_id);
     ffi_guard_void(move || {
         if vid.trim().is_empty() {
@@ -505,7 +579,7 @@ pub unsafe extern "C" fn melos_preload(video_id: *const c_char) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_get_up_next(video_id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn melode_get_up_next(video_id: *const c_char) -> *mut c_char {
     let vid = from_c_str(video_id);
     ffi_guard(move || {
         let c = ctx();
@@ -521,7 +595,7 @@ pub unsafe extern "C" fn melos_get_up_next(video_id: *const c_char) -> *mut c_ch
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_get_lyrics(
+pub unsafe extern "C" fn melode_get_lyrics(
     video_id: *const c_char,
     title: *const c_char,
     artist: *const c_char,
@@ -549,37 +623,37 @@ pub unsafe extern "C" fn melos_get_lyrics(
 }
 
 #[no_mangle]
-pub extern "C" fn melos_playback_state() -> *mut c_char {
+pub extern "C" fn melode_playback_state() -> *mut c_char {
     ffi_guard(|| Ok(ctx().audio.snapshot()))
 }
 
 #[no_mangle]
-pub extern "C" fn melos_pause() {
+pub extern "C" fn melode_pause() {
     ffi_guard_void(|| ctx().audio.pause());
 }
 
 #[no_mangle]
-pub extern "C" fn melos_resume() {
+pub extern "C" fn melode_resume() {
     ffi_guard_void(|| ctx().audio.play());
 }
 
 #[no_mangle]
-pub extern "C" fn melos_stop() {
+pub extern "C" fn melode_stop() {
     ffi_guard_void(|| ctx().audio.stop());
 }
 
 #[no_mangle]
-pub extern "C" fn melos_seek(seconds: f64) {
+pub extern "C" fn melode_seek(seconds: f64) {
     ffi_guard_void(|| ctx().audio.seek(seconds));
 }
 
 #[no_mangle]
-pub extern "C" fn melos_set_volume(volume: f32) {
+pub extern "C" fn melode_set_volume(volume: f32) {
     ffi_guard_void(|| ctx().audio.set_volume(volume));
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_account() -> *mut c_char {
+pub extern "C" fn melode_get_account() -> *mut c_char {
     ffi_guard(|| {
         let sess = current_session();
         Ok(PublicAccountInfo::from(sess.as_ref()))
@@ -587,7 +661,7 @@ pub extern "C" fn melos_get_account() -> *mut c_char {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn melos_sign_in_cookies(cookie_header: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn melode_sign_in_cookies(cookie_header: *const c_char) -> *mut c_char {
     let raw = from_c_str(cookie_header);
     ffi_guard(move || {
         let (cookie, sapisid) = auth::parse_cookie_header(&raw)?;
@@ -605,7 +679,7 @@ pub unsafe extern "C" fn melos_sign_in_cookies(cookie_header: *const c_char) -> 
 }
 
 #[no_mangle]
-pub extern "C" fn melos_sign_out() {
+pub extern "C" fn melode_sign_out() {
     ffi_guard_void(|| {
         ctx().audio.clear_preload();
         auth::clear_saved_session();
@@ -616,7 +690,7 @@ pub extern "C" fn melos_sign_out() {
 }
 
 #[no_mangle]
-pub extern "C" fn melos_get_session_cookies() -> *mut c_char {
+pub extern "C" fn melode_get_session_cookies() -> *mut c_char {
     ffi_guard(|| Ok(current_session().map(|s| s.cookie).unwrap_or_default()))
 }
 
@@ -700,7 +774,7 @@ mod tests {
         assert!(!ptr.is_null());
         let json = unsafe {
             let s = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-            melos_free_string(ptr);
+            melode_free_string(ptr);
             s
         };
         assert!(json.contains(r#""ok":false"#), "Expected ok:false JSON, got {json}");
@@ -851,5 +925,56 @@ mod tests {
             r#"{"language":"en","audio_quality":"high","sidebar_width":392.0,"close_to_tray":false}"#;
         let disabled: AppSettings = serde_json::from_str(disabled_json).expect("disabled json");
         assert!(!disabled.close_to_tray);
+    }
+
+    #[test]
+    fn unit_extract_album_library_info() {
+        let sample = serde_json::json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicResponsiveHeaderRenderer": {
+                                            "buttons": [{
+                                                "toggleButtonRenderer": {
+                                                    "isToggled": true,
+                                                    "defaultIcon": { "iconType": "BOOKMARK_BORDER" },
+                                                    "toggledIcon": { "iconType": "BOOKMARK" },
+                                                    "defaultServiceEndpoint": {
+                                                        "likeEndpoint": {
+                                                            "target": { "playlistId": "OLAK5uy_abc123" }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let (pid, saved) = innertube::extract_album_library_info(&sample);
+        assert_eq!(pid.as_deref(), Some("OLAK5uy_abc123"));
+        assert!(saved);
+    }
+
+    #[test]
+    fn unit_compute_authorization_header_includes_all_sapisid_schemes() {
+        let cookie = "SAPISID=aaa; __Secure-1PAPISID=bbb; __Secure-3PAPISID=ccc";
+        let auth_hdr = auth::compute_authorization_header(cookie, "fallback");
+        assert!(auth_hdr.contains("SAPISIDHASH "));
+        assert!(auth_hdr.contains("SAPISID1PHASH "));
+        assert!(auth_hdr.contains("SAPISID3PHASH "));
+
+        let single = auth::compute_authorization_header("OTHER=1", "only_fallback");
+        assert!(single.starts_with("SAPISIDHASH "));
+        assert!(!single.contains("SAPISID1PHASH"));
+        assert!(!single.contains("SAPISID3PHASH"));
     }
 }

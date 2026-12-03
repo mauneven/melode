@@ -8,7 +8,7 @@ using System.Text.Json.Serialization;
 using Windows.Graphics;
 using WinRT.Interop;
 
-namespace Melos;
+namespace Melode;
 
 public sealed record PremiumAudioStateDto(
     [property: JsonPropertyName("videoId")] string VideoId,
@@ -153,7 +153,7 @@ public sealed partial class PremiumAudioWindow : Window
                     }));
                 } catch {}
 
-                // Suppress Chromium/WebView2 MediaSession so Melos's native Windows 11 SMTC is the ONLY media session
+                // Suppress Chromium/WebView2 MediaSession so Melode's native Windows 11 SMTC is the ONLY media session
                 try {
                     if (navigator.mediaSession) {
                         navigator.mediaSession.metadata = null;
@@ -174,6 +174,14 @@ public sealed partial class PremiumAudioWindow : Window
 
                     function filterPlayerResponse(data) {
                         try {
+                            if (data && data.videoDetails && data.videoDetails.videoId) {
+                                const vdId = String(data.videoDetails.videoId);
+                                const vdLen = Number(data.videoDetails.lengthSeconds) || 0;
+                                if (vdId && vdLen > 0) {
+                                    window.__melodeRealDurations = window.__melodeRealDurations || {};
+                                    window.__melodeRealDurations[vdId] = vdLen;
+                                }
+                            }
                             if (!data || !data.streamingData || !Array.isArray(data.streamingData.adaptiveFormats)) {
                                 return data;
                             }
@@ -209,11 +217,11 @@ public sealed partial class PremiumAudioWindow : Window
                                 const nonAudio = formats.filter(f => !(f && typeof f.mimeType === 'string' && f.mimeType.startsWith('audio/')));
                                 data.streamingData.adaptiveFormats = nonAudio.concat(keepAudio);
                                 const keptItags = keepAudio.map(f => Number(f.itag) || 0);
-                                window.__melosLastAvailableItags = allItags.join(',');
-                                window.__melosLastKeptItags = keptItags.join(',');
+                                window.__melodeLastAvailableItags = allItags.join(',');
+                                window.__melodeLastKeptItags = keptItags.join(',');
                                 if (window.chrome && window.chrome.webview) {
                                     window.chrome.webview.postMessage(JSON.stringify({
-                                        videoId: (data.videoDetails && data.videoDetails.videoId) || window.__melosTargetId || '',
+                                        videoId: (data.videoDetails && data.videoDetails.videoId) || window.__melodeTargetId || '',
                                         status: '__diag__',
                                         pos: 0,
                                         dur: 0,
@@ -228,14 +236,14 @@ public sealed partial class PremiumAudioWindow : Window
                     }
 
                     // Single volatile in-RAM preload slot for the next queued track (0 disk writes!)
-                    window.__melosPlayerReqTemplate = null;
-                    window.__melosPreloadedPlayer = null;
-                    window.__melosPreloadInFlight = '';
+                    window.__melodePlayerReqTemplate = null;
+                    window.__melodePreloadedPlayer = null;
+                    window.__melodePreloadInFlight = '';
 
                     // 1. Intercept window.fetch for /youtubei/v1/player (serves RAM-preloaded response in 0ms + enforces 256kbps!)
                     try {
                         const origFetch = window.fetch;
-                        window.__melosOrigFetch = origFetch;
+                        window.__melodeOrigFetch = origFetch;
                         window.fetch = async function(input, init) {
                             const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
                             if (url.includes('/youtubei/v1/player')) {
@@ -263,14 +271,14 @@ public sealed partial class PremiumAudioWindow : Window
                                         if (!hdrs['content-type'] && !hdrs['Content-Type']) {
                                             hdrs['Content-Type'] = 'application/json';
                                         }
-                                        window.__melosPlayerReqTemplate = { url, headers: hdrs, body: parsedReq };
+                                        window.__melodePlayerReqTemplate = { url, headers: hdrs, body: parsedReq };
                                     }
                                 } catch {}
 
                                 // Instant 0ms RAM hit if next track was preloaded!
-                                const cached = window.__melosPreloadedPlayer;
+                                const cached = window.__melodePreloadedPlayer;
                                 if (reqVid && cached && cached.videoId === reqVid && (Date.now() - cached.ts) < 300000) {
-                                    window.__melosPreloadedPlayer = null;
+                                    window.__melodePreloadedPlayer = null;
                                     if (window.chrome && window.chrome.webview) {
                                         window.chrome.webview.postMessage(JSON.stringify({
                                             videoId: reqVid,
@@ -322,19 +330,19 @@ public sealed partial class PremiumAudioWindow : Window
                     }
 
                     // Background volatile RAM preloader for the single next queued track
-                    window.__melosPreload = async function(nextVid) {
+                    window.__melodePreload = async function(nextVid) {
                         try {
                             if (!nextVid) return;
-                            if (window.__melosPreloadedPlayer && window.__melosPreloadedPlayer.videoId === nextVid) return;
-                            if (window.__melosPreloadInFlight === nextVid) return;
-                            const origFetch = window.__melosOrigFetch || window.fetch;
+                            if (window.__melodePreloadedPlayer && window.__melodePreloadedPlayer.videoId === nextVid) return;
+                            if (window.__melodePreloadInFlight === nextVid) return;
+                            const origFetch = window.__melodeOrigFetch || window.fetch;
                             if (!origFetch) return;
 
                             let reqUrl = '';
                             let reqHeaders = {};
                             let reqBody = null;
 
-                            const tpl = window.__melosPlayerReqTemplate;
+                            const tpl = window.__melodePlayerReqTemplate;
                             if (tpl && tpl.url && tpl.body) {
                                 reqUrl = tpl.url;
                                 reqHeaders = Object.assign({}, tpl.headers);
@@ -364,7 +372,7 @@ public sealed partial class PremiumAudioWindow : Window
                                 return;
                             }
 
-                            window.__melosPreloadInFlight = nextVid;
+                            window.__melodePreloadInFlight = nextVid;
                             reqBody.videoId = nextVid;
                             delete reqBody.playlistId;
                             delete reqBody.params;
@@ -382,8 +390,8 @@ public sealed partial class PremiumAudioWindow : Window
                             const text = JSON.stringify(modified);
 
                             // Only keep if still the requested preload slot
-                            if (window.__melosPreloadInFlight !== nextVid) return;
-                            window.__melosPreloadedPlayer = { videoId: nextVid, text, ts: Date.now() };
+                            if (window.__melodePreloadInFlight !== nextVid) return;
+                            window.__melodePreloadedPlayer = { videoId: nextVid, text, ts: Date.now() };
 
                             // Warm TCP/TLS + HTTP cache for first 256 KB of the top 256 kbps audio stream!
                             try {
@@ -397,13 +405,13 @@ public sealed partial class PremiumAudioWindow : Window
                             } catch {}
                         } catch {}
                         finally {
-                            if (window.__melosPreloadInFlight === nextVid) window.__melosPreloadInFlight = '';
+                            if (window.__melodePreloadInFlight === nextVid) window.__melodePreloadInFlight = '';
                         }
                     };
 
-                    window.__melosClearPreload = function() {
-                        window.__melosPreloadInFlight = '';
-                        window.__melosPreloadedPlayer = null;
+                    window.__melodeClearPreload = function() {
+                        window.__melodePreloadInFlight = '';
+                        window.__melodePreloadedPlayer = null;
                     };
 
                     // 2. Intercept XMLHttpRequest for /youtubei/v1/player
@@ -411,11 +419,11 @@ public sealed partial class PremiumAudioWindow : Window
                         const origOpen = XMLHttpRequest.prototype.open;
                         const origSend = XMLHttpRequest.prototype.send;
                         XMLHttpRequest.prototype.open = function(method, url) {
-                            this.__melosUrl = typeof url === 'string' ? url : String(url || '');
+                            this.__melodeUrl = typeof url === 'string' ? url : String(url || '');
                             return origOpen.apply(this, arguments);
                         };
                         XMLHttpRequest.prototype.send = function() {
-                            if (this.__melosUrl && this.__melosUrl.includes('/youtubei/v1/player')) {
+                            if (this.__melodeUrl && this.__melodeUrl.includes('/youtubei/v1/player')) {
                                 this.addEventListener('readystatechange', function() {
                                     if (this.readyState === 4 && this.status === 200) {
                                         try {
@@ -459,45 +467,56 @@ public sealed partial class PremiumAudioWindow : Window
 
                 // Read the exact target videoId and optional start time (?v=...&t=...s) from the URL from frame 0!
                 const __initParams = new URLSearchParams(location.search);
-                window.__melosTargetId = __initParams.get('v') || '';
-                window.__melosVol = 85;
-                window.__melosMuted = false;
-                window.__melosEndedSent = false;
-                window.__melosCachedAfmt = '';
-                window.__melosLastAfmtCheck = 0;
-                window.__melosQualityApplied = false;
-                window.__melosPendingStartSecs = parseFloat((__initParams.get('t') || '').replace(/s$/i, '')) || 0;
-                window.__melosSeekTries = 0;
+                window.__melodeTargetId = __initParams.get('v') || '';
+                window.__melodeVol = 85;
+                window.__melodeMuted = false;
+                window.__melodeEndedSent = false;
+                window.__melodeCachedAfmt = '';
+                window.__melodeLastAfmtCheck = 0;
+                window.__melodeQualityApplied = false;
+                window.__melodePendingStartSecs = parseFloat((__initParams.get('t') || '').replace(/s$/i, '')) || 0;
+                window.__melodeSeekTries = 0;
+                window.__melodeMountedId = '';
+                window.__melodeLockedDur = 0;
 
-                window.__melosSetTarget = function(videoId, vol, muted, startSecs) {
-                    if (videoId) window.__melosTargetId = videoId;
-                    window.__melosVol = vol;
-                    window.__melosMuted = !!muted;
+                window.__melodeSetTarget = function(videoId, vol, muted, startSecs) {
+                    if (videoId) {
+                        if (window.__melodeTargetId !== videoId) {
+                            window.__melodeMountedId = '';
+                            window.__melodeLockedDur = 0;
+                            window.__melodeEndedSent = false;
+                        }
+                        window.__melodeTargetId = videoId;
+                    }
+                    window.__melodeVol = vol;
+                    window.__melodeMuted = !!muted;
                     const parsedStart = Number(startSecs) || 0;
                     if (parsedStart > 0.5) {
-                        window.__melosPendingStartSecs = parsedStart;
-                        window.__melosSeekTries = 0;
+                        window.__melodePendingStartSecs = parsedStart;
+                        window.__melodeSeekTries = 0;
                     }
-                    window.__melosApplyVol(vol, muted);
+                    window.__melodeApplyVol(vol, muted);
                 };
 
                 // Zero-reload in-page track switch using the already-mounted movie_player!
                 // Returns 'in_page' when switched seamlessly without reloading WebView2, or 'need_nav' on cold boot.
-                window.__melosSwitchTo = function(videoId, vol, muted, startSecs) {
+                window.__melodeSwitchTo = function(videoId, vol, muted, startSecs) {
                     try {
                         if (!location.href.startsWith('https://music.youtube.com/')) return 'need_nav';
                         const p = document.getElementById('movie_player');
                         if (!p || typeof p.loadVideoById !== 'function') return 'need_nav';
 
-                        window.__melosTargetId = videoId;
-                        window.__melosVol = vol;
-                        window.__melosMuted = !!muted;
-                        window.__melosEndedSent = false;
-                        window.__melosCachedAfmt = '';
-                        window.__melosLastAfmtCheck = 0;
-                        window.__melosQualityApplied = false;
-                        window.__melosPendingStartSecs = Number(startSecs) || 0;
-                        window.__melosSeekTries = 0;
+                        window.__melodeTargetId = videoId;
+                        window.__melodeMountedId = '';
+                        window.__melodeLockedDur = 0;
+                        window.__melodeVol = vol;
+                        window.__melodeMuted = !!muted;
+                        window.__melodeEndedSent = false;
+                        window.__melodeCachedAfmt = '';
+                        window.__melodeLastAfmtCheck = 0;
+                        window.__melodeQualityApplied = false;
+                        window.__melodePendingStartSecs = Number(startSecs) || 0;
+                        window.__melodeSeekTries = 0;
 
                         try {
                             p.setVolume(Math.round(vol));
@@ -512,9 +531,9 @@ public sealed partial class PremiumAudioWindow : Window
                     }
                 };
 
-                window.__melosApplyVol = function(vol, muted) {
-                    window.__melosVol = vol;
-                    window.__melosMuted = !!muted;
+                window.__melodeApplyVol = function(vol, muted) {
+                    window.__melodeVol = vol;
+                    window.__melodeMuted = !!muted;
                     const p = document.getElementById('movie_player');
                     if (p && typeof p.setVolume === 'function') {
                         try {
@@ -528,8 +547,64 @@ public sealed partial class PremiumAudioWindow : Window
                     }
                 };
 
-                window.__melosStopAll = function() {
-                    window.__melosTargetId = '';
+                window.__melodeSetPaused = function(paused, vol, muted) {
+                    window.__melodeVol = vol;
+                    window.__melodeMuted = !!muted;
+                    const p = document.getElementById('movie_player');
+                    const v = document.querySelector('video');
+                    if (paused) {
+                        try { if (p && p.pauseVideo) p.pauseVideo(); } catch {}
+                        try { if (v) v.pause(); } catch {}
+                    } else {
+                        window.__melodeEndedSent = false;
+                        window.__melodeApplyVol && window.__melodeApplyVol(vol, muted);
+                        try {
+                            if (p) {
+                                const ps = p.getPlayerState ? p.getPlayerState() : -1;
+                                const dur = Number(p.getDuration ? p.getDuration() : 0) || 0;
+                                const pos = Number(p.getCurrentTime ? p.getCurrentTime() : 0) || 0;
+                                if (ps === 0 || (dur > 5 && pos >= dur - 1.2)) {
+                                    if (p.seekTo) p.seekTo(0, true);
+                                }
+                                if (p.playVideo) p.playVideo();
+                            }
+                        } catch {}
+                        try { if (v && v.paused) v.play().catch(() => {}); } catch {}
+                    }
+                };
+
+                window.__melodeSeekSafe = function(secs, vol, muted, keepPlaying) {
+                    window.__melodePendingStartSecs = 0;
+                    window.__melodeSeekTries = 0;
+                    window.__melodeEndedSent = false;
+                    window.__melodeApplyVol && window.__melodeApplyVol(vol, muted);
+                    const p = document.getElementById('movie_player');
+                    const target = window.__melodeTargetId || '';
+                    const realDur = (window.__melodeRealDurations && target && window.__melodeRealDurations[target])
+                        || window.__melodeLockedDur
+                        || (p && p.getDuration ? Number(p.getDuration()) : 0)
+                        || 0;
+                    const safe = (realDur > 3) ? Math.max(0, Math.min(secs, realDur - 1.2)) : Math.max(0, secs);
+                    if (p && typeof p.seekTo === 'function') {
+                        try {
+                            p.seekTo(safe, true);
+                            if (keepPlaying && typeof p.playVideo === 'function') {
+                                p.playVideo();
+                            }
+                        } catch {}
+                    } else {
+                        const v = document.querySelector('video');
+                        if (v) {
+                            try {
+                                v.currentTime = safe;
+                                if (keepPlaying && v.paused) v.play().catch(() => {});
+                            } catch {}
+                        }
+                    }
+                };
+
+                window.__melodeStopAll = function() {
+                    window.__melodeTargetId = '';
                     try {
                         const p = document.getElementById('movie_player');
                         if (p) {
@@ -546,10 +621,10 @@ public sealed partial class PremiumAudioWindow : Window
                     } catch {}
                 };
 
-                // Lightweight 4 Hz push loop running in Edge's separate renderer process (0 ms on Melos UI thread!)
+                // Lightweight 4 Hz push loop running in Edge's separate renderer process (0 ms on Melode UI thread!)
                 setInterval(() => {
                     try {
-                        const target = window.__melosTargetId;
+                        const target = window.__melodeTargetId;
                         if (!target || !window.chrome || !window.chrome.webview) return;
 
                         const p = document.getElementById('movie_player');
@@ -563,11 +638,26 @@ public sealed partial class PremiumAudioWindow : Window
                         const vdata = p.getVideoData ? p.getVideoData() : null;
                         const curId = (vdata && vdata.video_id) ? String(vdata.video_id) : '';
 
-                        // STRICT TRACK GUARD: If YouTube Music ever tries to play a DIFFERENT/radio song, mute & pause IMMEDIATELY!
+                        // STRICT TRACK GUARD: If YouTube Music switches away from our target song (e.g. gapless
+                        // auto-advance at track end), stop the unwanted track immediately AND notify Melode that
+                        // our track ended so Melode advances cleanly to OUR queue instead of stalling silently!
                         if (curId && curId !== target) {
-                            try { p.mute(); p.pauseVideo(); } catch {}
+                            try { p.pauseVideo(); } catch {}
                             const v = document.querySelector('video');
-                            if (v) { try { v.muted = true; v.pause(); } catch {} }
+                            if (v) { try { v.pause(); } catch {} }
+                            if (window.__melodeMountedId === target && !window.__melodeEndedSent) {
+                                window.__melodeEndedSent = true;
+                                const realD = (window.__melodeRealDurations && window.__melodeRealDurations[target]) || window.__melodeLockedDur || 0;
+                                window.chrome.webview.postMessage(JSON.stringify({
+                                    videoId: target,
+                                    status: 'paused',
+                                    pos: realD,
+                                    dur: realD,
+                                    ended: true,
+                                    afmt: window.__melodeCachedAfmt || '',
+                                    hasPlayer: true
+                                }));
+                            }
                             return;
                         }
 
@@ -576,8 +666,8 @@ public sealed partial class PremiumAudioWindow : Window
                             const urlVid = new URLSearchParams(location.search).get('v') || '';
                             if (urlVid === target) {
                                 try {
-                                    p.setVolume(Math.round(window.__melosVol));
-                                    if (window.__melosMuted) p.mute(); else p.unMute();
+                                    p.setVolume(Math.round(window.__melodeVol));
+                                    if (window.__melodeMuted) p.mute(); else p.unMute();
                                     if (typeof p.playVideo === 'function') p.playVideo();
                                 } catch {}
                                 const v = document.querySelector('video');
@@ -593,11 +683,12 @@ public sealed partial class PremiumAudioWindow : Window
 
                         // Exact target video is mounted (curId === target)!
                         if (curId === target) {
-                            if (!window.__melosQualityApplied) {
-                                window.__melosQualityApplied = true;
+                            window.__melodeMountedId = curId;
+                            if (!window.__melodeQualityApplied) {
+                                window.__melodeQualityApplied = true;
                                 try {
-                                    p.setVolume(Math.round(window.__melosVol));
-                                    if (window.__melosMuted) p.mute(); else p.unMute();
+                                    p.setVolume(Math.round(window.__melodeVol));
+                                    if (window.__melodeMuted) p.mute(); else p.unMute();
                                     if (typeof p.setPlaybackQualityRange === 'function') {
                                         p.setPlaybackQualityRange('hd1080', 'hd1080');
                                     }
@@ -605,18 +696,27 @@ public sealed partial class PremiumAudioWindow : Window
                             }
 
                             const ps = p.getPlayerState();
-                            const dur = Number(p.getDuration ? p.getDuration() : 0) || 0;
+                            const rawDur = Number(p.getDuration ? p.getDuration() : 0) || 0;
+                            const realDur = (window.__melodeRealDurations && window.__melodeRealDurations[target]) || 0;
+                            // IMMUNE TO GAPLESS INFLATION: YouTube Music expands MediaSource.duration when pre-buffering
+                            // the next web track (e.g. 250s -> 326s). Always trust videoDetails.lengthSeconds or initial locked duration!
+                            if (realDur > 1) {
+                                window.__melodeLockedDur = realDur;
+                            } else if (window.__melodeLockedDur <= 1 && rawDur > 1) {
+                                window.__melodeLockedDur = rawDur;
+                            }
+                            const dur = window.__melodeLockedDur > 1 ? window.__melodeLockedDur : rawDur;
                             let pos = Number(p.getCurrentTime ? p.getCurrentTime() : 0) || 0;
 
                             // Enforce exact resume seek once movie_player is active and verify it actually landed!
-                            if (window.__melosPendingStartSecs > 0.5 && dur > 1) {
-                                const targetSec = Math.min(window.__melosPendingStartSecs, Math.max(0, dur - 1));
+                            if (window.__melodePendingStartSecs > 0.5 && dur > 1) {
+                                const targetSec = Math.min(window.__melodePendingStartSecs, Math.max(0, dur - 1));
                                 if (Math.abs(pos - targetSec) <= 2.0) {
-                                    window.__melosPendingStartSecs = 0;
-                                    window.__melosSeekTries = 0;
+                                    window.__melodePendingStartSecs = 0;
+                                    window.__melodeSeekTries = 0;
                                 } else if (ps === 1 || ps === 3) {
-                                    if ((window.__melosSeekTries || 0) < 10) {
-                                        window.__melosSeekTries = (window.__melosSeekTries || 0) + 1;
+                                    if ((window.__melodeSeekTries || 0) < 10) {
+                                        window.__melodeSeekTries = (window.__melodeSeekTries || 0) + 1;
                                         try {
                                             if (typeof p.seekTo === 'function') p.seekTo(targetSec, true);
                                             const v = document.querySelector('video');
@@ -627,8 +727,8 @@ public sealed partial class PremiumAudioWindow : Window
                                         // Keep reported position pinned to target while seek settles (prevents 0:00 flash!)
                                         pos = targetSec;
                                     } else {
-                                        window.__melosPendingStartSecs = 0;
-                                        window.__melosSeekTries = 0;
+                                        window.__melodePendingStartSecs = 0;
+                                        window.__melodeSeekTries = 0;
                                     }
                                 } else {
                                     pos = targetSec;
@@ -637,25 +737,25 @@ public sealed partial class PremiumAudioWindow : Window
 
                             // Refresh audio format from getStatsForNerds every 4s (catches ABR step-ups 140 -> 251/774/141!)
                             const now = Date.now();
-                            const intervalMs = window.__melosCachedAfmt ? 4000 : 1200;
-                            if (now - window.__melosLastAfmtCheck > intervalMs) {
-                                window.__melosLastAfmtCheck = now;
+                            const intervalMs = window.__melodeCachedAfmt ? 4000 : 1200;
+                            if (now - window.__melodeLastAfmtCheck > intervalMs) {
+                                window.__melodeLastAfmtCheck = now;
                                 try {
                                     if (p.getStatsForNerds) {
                                         const stats = p.getStatsForNerds();
                                         if (stats) {
                                             const raw = String(stats.afmt || stats.audio_fmt || stats.fmt || '');
-                                            if (raw) window.__melosCachedAfmt = raw;
+                                            if (raw) window.__melodeCachedAfmt = raw;
                                         }
                                     }
-                                    if (!window.__melosCachedAfmt && performance && performance.getEntriesByType) {
+                                    if (!window.__melodeCachedAfmt && performance && performance.getEntriesByType) {
                                         const entries = performance.getEntriesByType('resource');
                                         const stopAt = Math.max(0, entries.length - 30);
                                         for (let i = entries.length - 1; i >= stopAt; i--) {
                                             const n = entries[i].name || '';
                                             if (n.includes('videoplayback')) {
                                                 const m = n.match(/[?&]itag=(774|141|251|140|250|249|139)\b/);
-                                                if (m) { window.__melosCachedAfmt = m[1]; break; }
+                                                if (m) { window.__melodeCachedAfmt = m[1]; break; }
                                             }
                                         }
                                     }
@@ -664,23 +764,41 @@ public sealed partial class PremiumAudioWindow : Window
 
                             let status = 'loading';
                             let ended = false;
-                            if (ps === 1) status = 'playing';
-                            else if (ps === 2) status = 'paused';
-                            else if (ps === 0) { status = 'paused'; ended = true; }
-                            else if (ps === -1 || ps === 5) {
+                            if (ps === 1) {
+                                status = 'playing';
+                                window.__melodeBufferSince = 0;
+                            } else if (ps === 2) {
+                                status = 'paused';
+                                window.__melodeBufferSince = 0;
+                            } else if (ps === 0) {
+                                status = 'paused';
+                                ended = true;
+                                window.__melodeBufferSince = 0;
+                            } else if (ps === 3) {
+                                // Gentle stall watchdog: if YouTube MediaSource sits stuck buffering > 6s, nudge play once
+                                const nowMs = Date.now();
+                                if (!window.__melodeBufferSince) window.__melodeBufferSince = nowMs;
+                                else if (nowMs - window.__melodeBufferSince > 6000) {
+                                    window.__melodeBufferSince = nowMs;
+                                    try { p.playVideo(); } catch {}
+                                    const v = document.querySelector('video');
+                                    if (v && v.paused && !v.ended) { try { v.play().catch(() => {}); } catch {} }
+                                }
+                            } else if (ps === -1 || ps === 5) {
                                 // Unstarted or cued -> kick playback once
                                 try { p.playVideo(); } catch {}
                             }
 
                             // Stop YouTube Music from auto-advancing to its own radio song at track end
-                            if (dur > 5 && pos >= dur - 0.45) {
+                            // ONLY trigger near-end guard while actively playing (ps === 1) so paused tracks near the end never lock up!
+                            if (ps === 1 && dur > 5 && pos >= dur - 0.45) {
                                 ended = true;
                                 status = 'paused';
-                                try { p.mute(); p.pauseVideo(); } catch {}
+                                try { p.pauseVideo(); } catch {}
                             }
 
-                            if (ended && window.__melosEndedSent) return;
-                            if (ended) window.__melosEndedSent = true;
+                            if (ended && window.__melodeEndedSent) return;
+                            if (ended) window.__melodeEndedSent = true;
 
                             window.chrome.webview.postMessage(JSON.stringify({
                                 videoId: curId,
@@ -688,7 +806,7 @@ public sealed partial class PremiumAudioWindow : Window
                                 pos,
                                 dur,
                                 ended,
-                                afmt: window.__melosCachedAfmt,
+                                afmt: window.__melodeCachedAfmt,
                                 hasPlayer: true
                             }));
                         }
@@ -708,7 +826,7 @@ public sealed partial class PremiumAudioWindow : Window
                     var m = _muted ? "true" : "false";
                     var s = _pendingStartSecs.ToString("0.00", CultureInfo.InvariantCulture);
                     _pendingStartSecs = 0;
-                    await ExecJsAsync($"window.__melosSetTarget && window.__melosSetTarget('{target}', {v}, {m}, {s})");
+                    await ExecJsAsync($"window.__melodeSetTarget && window.__melodeSetTarget('{target}', {v}, {m}, {s})");
                 }
                 catch (Exception ex)
                 {
@@ -784,7 +902,7 @@ public sealed partial class PremiumAudioWindow : Window
         var s = _pendingStartSecs.ToString("0.00", CultureInfo.InvariantCulture);
 
         // 1. Fast path: switch tracks IN-PAGE via live movie_player.loadVideoById (0 page reload, uses RAM preload!)
-        var switchRes = await ExecJsAsync($"window.__melosSwitchTo ? window.__melosSwitchTo('{videoId}', {v}, {m}, {s}) : 'need_nav'");
+        var switchRes = await ExecJsAsync($"window.__melodeSwitchTo ? window.__melodeSwitchTo('{videoId}', {v}, {m}, {s}) : 'need_nav'");
         if (_targetVideoId != videoId) return;
         if (switchRes.Contains("in_page", StringComparison.Ordinal))
         {
@@ -794,7 +912,7 @@ public sealed partial class PremiumAudioWindow : Window
         }
 
         // 2. Cold boot fallback: immediately mute/stop previous audio and navigate to watch?v={videoId}
-        await ExecJsAsync("window.__melosStopAll && window.__melosStopAll()");
+        await ExecJsAsync("window.__melodeStopAll && window.__melodeStopAll()");
         if (_targetVideoId != videoId) return;
 
         try
@@ -814,32 +932,49 @@ public sealed partial class PremiumAudioWindow : Window
     public Task PreloadVideoAsync(string videoId)
     {
         if (string.IsNullOrWhiteSpace(videoId) || !_ready) return Task.CompletedTask;
-        return ExecJsAsync($"window.__melosPreload && window.__melosPreload('{videoId}')");
+        return ExecJsAsync($"window.__melodePreload && window.__melodePreload('{videoId}')");
     }
 
     public Task ClearPreloadAsync()
     {
         if (!_ready) return Task.CompletedTask;
-        return ExecJsAsync("window.__melosClearPreload && window.__melosClearPreload()");
+        return ExecJsAsync("window.__melodeClearPreload && window.__melodeClearPreload()");
     }
 
-    public Task PauseAsync() =>
-        ExecJsAsync("(() => { const p = document.getElementById('movie_player'); if (p && p.pauseVideo) p.pauseVideo(); const v = document.querySelector('video'); if (v) v.pause(); })()");
+    private int _transportCommandSeq;
+    private int _seekCommandSeq;
 
-    public Task ResumeAsync()
+    public async Task PauseAsync()
     {
+        int seq = System.Threading.Interlocked.Increment(ref _transportCommandSeq);
+        // Tiny coalesce window prevents flooding WebView2 IPC on rapid Play/Pause spam while staying instant
+        await Task.Delay(18);
+        if (seq != _transportCommandSeq) return;
         var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
         var m = _muted ? "true" : "false";
-        return ExecJsAsync($"(() => {{ window.__melosEndedSent = false; window.__melosApplyVol && window.__melosApplyVol({v}, {m}); const p = document.getElementById('movie_player'); if (p && p.playVideo) p.playVideo(); const v = document.querySelector('video'); if (v) v.play().catch(()=>{{}}); }})()");
+        await ExecJsAsync($"window.__melodeSetPaused && window.__melodeSetPaused(true, {v}, {m})");
     }
 
-    public Task SeekAsync(double secs)
+    public async Task ResumeAsync()
+    {
+        int seq = System.Threading.Interlocked.Increment(ref _transportCommandSeq);
+        await Task.Delay(18);
+        if (seq != _transportCommandSeq) return;
+        var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
+        var m = _muted ? "true" : "false";
+        await ExecJsAsync($"window.__melodeSetPaused && window.__melodeSetPaused(false, {v}, {m})");
+    }
+
+    public async Task SeekAsync(double secs, bool keepPlaying = true)
     {
         _pendingStartSecs = 0;
+        int seq = System.Threading.Interlocked.Increment(ref _seekCommandSeq);
+        if (seq != _seekCommandSeq) return;
         var s = secs.ToString("0.00", CultureInfo.InvariantCulture);
         var v = _volume.ToString("0.0", CultureInfo.InvariantCulture);
         var m = _muted ? "true" : "false";
-        return ExecJsAsync($"(() => {{ window.__melosPendingStartSecs = 0; window.__melosSeekTries = 0; window.__melosEndedSent = false; window.__melosApplyVol && window.__melosApplyVol({v}, {m}); const p = document.getElementById('movie_player'); if (p && p.seekTo) p.seekTo({s}, true); else {{ const v = document.querySelector('video'); if (v) v.currentTime = {s}; }} }})()");
+        var kp = keepPlaying ? "true" : "false";
+        await ExecJsAsync($"window.__melodeSeekSafe && window.__melodeSeekSafe({s}, {v}, {m}, {kp})");
     }
 
     public Task ApplyVolumeAsync(double volume, bool muted)
@@ -848,13 +983,13 @@ public sealed partial class PremiumAudioWindow : Window
         _muted = muted;
         var v = volume.ToString("0.0", CultureInfo.InvariantCulture);
         var m = muted ? "true" : "false";
-        return ExecJsAsync($"window.__melosApplyVol && window.__melosApplyVol({v}, {m})");
+        return ExecJsAsync($"window.__melodeApplyVol && window.__melodeApplyVol({v}, {m})");
     }
 
     public Task StopAsync()
     {
         _targetVideoId = null;
-        return ExecJsAsync("window.__melosStopAll && window.__melosStopAll()");
+        return ExecJsAsync("window.__melodeStopAll && window.__melodeStopAll()");
     }
 
     /// Clears YouTube session cookies (preserving accounts.google.com chooser cookies) on Sign Out.

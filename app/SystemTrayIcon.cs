@@ -1,23 +1,26 @@
 using System.Runtime.InteropServices;
 
-namespace Melos;
+namespace Melode;
 
 public readonly record struct TrayMenuState(bool HasTrack, bool IsPlaying);
 
 /// Native zero-dependency Win32 Windows 11 system tray icon controller.
-/// - Displays Melos's high-DPI tray icon in the Windows notification area.
+/// - Displays Melode's high-DPI tray icon in the Windows notification area.
 /// - Left-click or double-click restores/activates MainWindow; right-click opens a localized native menu.
 /// - Automatically re-registers the icon if explorer.exe restarts (TaskbarCreated).
-/// - Receives single-instance activation broadcasts so launching Melos while hidden in tray brings it back.
+/// - Receives single-instance activation broadcasts so launching Melode while hidden in tray brings it back.
 public sealed class SystemTrayIcon : IDisposable
 {
-    public const string SingleInstanceShowMessageName = "Melos_ActivateExistingInstance_Msg";
+    public const string SingleInstanceShowMessageName = "Melode_ActivateExistingInstance_Msg";
 
     private const uint WM_NULL = 0x0000;
     private const uint WM_ENDSESSION = 0x0016;
     private const uint WM_GETMINMAXINFO = 0x0024;
     private const uint WM_NCDESTROY = 0x0082;
+    private const uint WM_NCLBUTTONDBLCLK = 0x00A3;
+    private const uint WM_SYSCOMMAND = 0x0112;
     private const uint WM_CONTEXTMENU = 0x007B;
+    private const int SC_MAXIMIZE = 0xF030;
     private const uint WM_LBUTTONUP = 0x0202;
     private const uint WM_LBUTTONDBLCLK = 0x0203;
     private const uint WM_RBUTTONUP = 0x0205;
@@ -172,12 +175,15 @@ public sealed class SystemTrayIcon : IDisposable
     private readonly SubclassProc _proc; // Pinned delegate for lifetime of tray icon
     private readonly uint _wmTaskbarCreated;
     private readonly uint _wmSingleInstanceShow;
-    private readonly int _minWidthDip;
-    private readonly int _minHeightDip;
+    private int _minWidthDip;
+    private int _minHeightDip;
+    private int _maxWidthDip;
+    private int _maxHeightDip;
+    private bool _preventMaximize;
 
     private IntPtr _hIcon;
     private bool _ownsIcon;
-    private string _tooltip = "Melos";
+    private string _tooltip = "Melode";
     private bool _iconAdded;
     private bool _subclassed;
     private bool _menuOpen;
@@ -225,7 +231,22 @@ public sealed class SystemTrayIcon : IDisposable
         }
     }
 
-    /// Broadcasts a wakeup message so an already-running Melos instance (even hidden in tray) restores itself.
+    /// Dynamically updates WM_GETMINMAXINFO min & max track size (max=0 means unrestricted).
+    public void SetTrackSizeLimitsDip(int minWidthDip, int minHeightDip, int maxWidthDip = 0, int maxHeightDip = 0)
+    {
+        _minWidthDip = Math.Max(0, minWidthDip);
+        _minHeightDip = Math.Max(0, minHeightDip);
+        _maxWidthDip = Math.Max(0, maxWidthDip);
+        _maxHeightDip = Math.Max(0, maxHeightDip);
+    }
+
+    /// Blocks non-client double-click maximize and SC_MAXIMIZE while in Mini Player mode.
+    public void SetPreventMaximize(bool prevent)
+    {
+        _preventMaximize = prevent;
+    }
+
+    /// Broadcasts a wakeup message so an already-running Melode instance (even hidden in tray) restores itself.
     public static void NotifyExistingInstance()
     {
         try
@@ -314,7 +335,16 @@ public sealed class SystemTrayIcon : IDisposable
             return DefSubclassProc(hWnd, uMsg, wParam, lParam);
         }
 
-        if (uMsg == WM_GETMINMAXINFO && lParam != IntPtr.Zero && (_minWidthDip > 0 || _minHeightDip > 0))
+        if (_preventMaximize)
+        {
+            if (uMsg == WM_NCLBUTTONDBLCLK)
+                return IntPtr.Zero;
+            if (uMsg == WM_SYSCOMMAND && ((wParam.ToInt64() & 0xFFF0) == SC_MAXIMIZE))
+                return IntPtr.Zero;
+        }
+
+        if (uMsg == WM_GETMINMAXINFO && lParam != IntPtr.Zero
+            && (_minWidthDip > 0 || _minHeightDip > 0 || _maxWidthDip > 0 || _maxHeightDip > 0))
         {
             var res = DefSubclassProc(hWnd, uMsg, wParam, lParam);
             try
@@ -326,6 +356,10 @@ public sealed class SystemTrayIcon : IDisposable
                     mmi.ptMinTrackSize.X = Math.Max(mmi.ptMinTrackSize.X, (int)Math.Round(_minWidthDip * scale));
                 if (_minHeightDip > 0)
                     mmi.ptMinTrackSize.Y = Math.Max(mmi.ptMinTrackSize.Y, (int)Math.Round(_minHeightDip * scale));
+                if (_maxWidthDip > 0)
+                    mmi.ptMaxTrackSize.X = (int)Math.Round(_maxWidthDip * scale);
+                if (_maxHeightDip > 0)
+                    mmi.ptMaxTrackSize.Y = (int)Math.Round(_maxHeightDip * scale);
                 Marshal.StructureToPtr(mmi, lParam, false);
             }
             catch { }
